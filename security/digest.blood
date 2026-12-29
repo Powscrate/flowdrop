@@ -7,7 +7,8 @@ namespace flowdrop.security
 
 /// The OpenSSL EVP calls this module uses. Provided at the root of a program or test:
 /// `provide { flowdrop.security.Sha256Sys } { ... }`.
-pub extern service Sha256Sys {
+/// `shareable`: EVP digests are thread-safe when each `EVP_MD_CTX` is used by one thread at a time.
+pub shareable extern service Sha256Sys {
     fn EVP_MD_CTX_new() -> u64 = "EVP_MD_CTX_new"
     fn EVP_MD_CTX_free(ctx: u64) = "EVP_MD_CTX_free"
     fn EVP_sha256() -> u64 = "EVP_sha256"

@@ -1,0 +1,169 @@
+/// Frames of the FlowDrop transfer protocol.
+///
+/// A frame is `kind: u8`, `len: u32` (big-endian, payload bytes only), then `len` payload bytes.
+/// The payload layout depends on the kind (see `docs/NETWORK_PROTOCOL.md`, section Transfert).
+namespace flowdrop.transfer
+
+/// Sender -> receiver: name, size, chunk size, whole-file hash and one hash per chunk.
+pub const KIND_OFFER: u8 = 1;
+/// Receiver -> sender: bitmap of chunks the receiver already holds, verified.
+pub const KIND_ACCEPT: u8 = 2;
+/// Receiver -> sender: offer refused, with a short reason in text.
+pub const KIND_REJECT: u8 = 3;
+/// Sender -> receiver: one chunk, `index: u32` then the data.
+pub const KIND_CHUNK: u8 = 4;
+/// Sender -> receiver: no more chunks; verify and finish.
+pub const KIND_FINISH: u8 = 5;
+/// Receiver -> sender: final status, `status: u8`, `received: u64`.
+pub const KIND_RESULT: u8 = 6;
+
+/// Final status codes carried by `KIND_RESULT`.
+pub const STATUS_OK: u8 = 0;
+pub const STATUS_HASH_MISMATCH: u8 = 1;
+pub const STATUS_MISSING_CHUNKS: u8 = 2;
+pub const STATUS_IO: u8 = 3;
+
+/// Why a frame or offer could not be read or built.
+@derive(Copy, std.Show, std.Eq)
+pub enum WireError {
+    Truncated,
+    TooLarge,
+    BadKind,
+    BadOffer,
+    BadIndex,
+}
+
+/// One received frame: its kind and its payload.
+pub struct Frame {
+    kind: u8,
+    payload: std.bytes.Bytes,
+}
+
+/// Parsed offer. `hashes` holds `chunk_count * 32` bytes; chunk `i` is at `[i*32 .. i*32+32]`.
+pub struct Offer {
+    name: str,
+    size: u64,
+    chunk_bytes: u64,
+    file_sha256: std.bytes.Bytes,
+    chunk_count: u64,
+    hashes: std.bytes.Bytes,
+}
+
+/// Big-endian u32 at `at`, or `Truncated`.
+pub fn get_u32(b: [u8], at: u64) -> u32 fails { WireError } {
+    if at + 4 > b.len() {
+        fail WireError.Truncated
+    }
+    ((b[at].to_u32() << 24) | (b[at + 1].to_u32() << 16) | (b[at + 2].to_u32() << 8) | b[at + 3].to_u32())
+}
+
+/// Big-endian u64 at `at`, or `Truncated`.
+pub fn get_u64(b: [u8], at: u64) -> u64 fails { WireError } {
+    if at + 8 > b.len() {
+        fail WireError.Truncated
+    }
+    let hi: u64 = get_u32(b, at)?.to_u64()
+    let lo: u64 = get_u32(b, at + 4)?.to_u64()
+    (hi << 32) | lo
+}
+
+/// Appends `v` as big-endian u32.
+pub fn put_u32(mut out: std.bytes.Bytes, v: u64) -> () {
+    out.push_byte(((v >> 24) & 255).to_u8())
+    out.push_byte(((v >> 16) & 255).to_u8())
+    out.push_byte(((v >> 8) & 255).to_u8())
+    out.push_byte((v & 255).to_u8())
+}
+
+/// Appends `v` as big-endian u64.
+pub fn put_u64(mut out: std.bytes.Bytes, v: u64) -> () {
+    put_u32(mut out, v >> 32)
+    put_u32(mut out, v & 4294967295)
+}
+
+/// Encodes an offer payload. Fails `BadOffer` when `hashes` does not hold 32 bytes per chunk.
+pub fn encode_offer(name: str, size: u64, chunk_bytes: u64, file_sha256: [u8], hashes: [u8], count: u64) -> std.bytes.Bytes fails { WireError } {
+    if hashes.len() != count * 32 || file_sha256.len() != 32 || name.len() > 255 {
+        fail WireError.BadOffer
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    put_u32(mut out, name.len())
+    out.push_str(name)
+    put_u64(mut out, size)
+    put_u32(mut out, chunk_bytes)
+    out.push_bytes(file_sha256)
+    put_u32(mut out, count)
+    out.push_bytes(hashes)
+    out
+}
+
+/// Decodes an offer payload. Checks lengths only; semantic checks live in the engine.
+pub fn decode_offer(p: [u8]) -> Offer fails { WireError } {
+    let name_len: u64 = get_u32(p, 0)?.to_u64()
+    if name_len > 255 || 4 + name_len + 8 + 4 + 32 + 4 > p.len() {
+        fail WireError.BadOffer
+    }
+    let name: str = p[4..4 + name_len].to_str() catch { _ => fail WireError.BadOffer }
+    let at: u64 = 4 + name_len
+    let size: u64 = get_u64(p, at)?
+    let chunk_bytes: u64 = get_u32(p, at + 8)?.to_u64()
+    let fh: std.bytes.Bytes = std.bytes.Bytes.new()
+    fh.push_bytes(p[at + 12..at + 44])
+    let count: u64 = get_u32(p, at + 44)?.to_u64()
+    let body: u64 = at + 48
+    if count > flowdrop.core.MAX_OFFER_CHUNKS || body + count * 32 != p.len() {
+        fail WireError.BadOffer
+    }
+    let hashes: std.bytes.Bytes = std.bytes.Bytes.new()
+    hashes.push_bytes(p[body..p.len()])
+    Offer { name: name, size: size, chunk_bytes: chunk_bytes, file_sha256: fh, chunk_count: count, hashes: hashes }
+}
+
+/// Bitmap length in bytes for `count` chunks.
+pub fn bitmap_len(count: u64) -> u64 {
+    (count + 7) / 8
+}
+
+/// `true` when bit `i` of `bitmap` is set.
+pub fn bit_is_set(bitmap: [u8], i: u64) -> bool {
+    (bitmap[i / 8] >> (i % 8).to_u8()) & 1 == 1
+}
+
+/// Failures of the transfer exchange. `Refused` means the peer sent a REJECT.
+@derive(Copy, std.Show, std.Eq)
+pub enum TransferError {
+    Refused,
+    Unsafe,
+    TooLarge,
+    Protocol,
+    Mismatch,
+    Missing,
+    Local,
+}
+
+/// Writes one frame over `s`.
+pub fn write_frame(mut s: flowdrop.security.TlsSession, kind: u8, payload: [u8]) -> () needs { flowdrop.security.TlsSys } fails { flowdrop.security.TlsError, WireError } {
+    if payload.len() > flowdrop.core.MAX_FRAME_BYTES {
+        fail WireError.TooLarge
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_byte(kind)
+    put_u32(mut out, payload.len())
+    out.push_bytes(payload)
+    flowdrop.security.TlsSession.write_all(mut s, out.view_of())?
+}
+
+/// Reads one frame from `s`. Refuses payloads above `max` before reading them.
+pub fn read_frame(mut s: flowdrop.security.TlsSession, max: u64) -> Frame needs { flowdrop.security.TlsSys } fails { flowdrop.security.TlsError, WireError } {
+    let head: std.bytes.Bytes = std.bytes.Bytes.new()
+    flowdrop.security.TlsSession.read_exact(mut s, 5, mut head)?
+    let h: [u8] = head.view_of()
+    let kind: u8 = h[0]
+    let len: u64 = get_u32(h, 1)?.to_u64()
+    if len > max {
+        fail WireError.TooLarge
+    }
+    let payload: std.bytes.Bytes = std.bytes.Bytes.new()
+    flowdrop.security.TlsSession.read_exact(mut s, len, mut payload)?
+    Frame { kind: kind, payload: payload }
+}

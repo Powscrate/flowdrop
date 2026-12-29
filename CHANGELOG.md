@@ -22,15 +22,31 @@ Format inspiré de Keep a Changelog ; versions SemVer.
 - `security.tls` : identité locale (clé P-256 et certificat auto-signé de 10 ans, empreinte SHA-256),
   via OpenSSL `libssl` (FFI). Testé : création, PEM, empreintes distinctes.
 - `security.tls_session` : contextes client et serveur, deux modes de confiance (`Pairing`,
-  `Paired`), handshake, lecture et écriture, clé d'export pour le code SAS. **Non testé par un
-  handshake réel** : à couvrir en boucle locale avec le transfert (Phase 3).
+  `Paired`), handshake, lecture et écriture, clé d'export pour le code SAS. Testé par handshake
+  réel en boucle locale (voir Phase 3).
 - `security.pairing` : code SAS à 6 chiffres, `sas_code` et `sas_display`.
 - `security.trust` : magasin des appareils appairés (index, certificats, paquet de confiance
   reconstruit à chaque changement). Aucune confiance automatique.
 - `scripts/check.sh` : porte de qualité (`blood check`, `blood test`, `blood lint`).
 
+### Phase 3 — Moteur de transfert (en cours)
+
+- `transfer.wire` : trames (kind, longueur, charge utile), offre, bitmap ; limites de taille avant lecture.
+- `transfer.engine` : envoi et réception d'un fichier sur une session TLS. Hachage par morceau et
+  du fichier entier, reprise depuis `<nom>.part`, refus des noms dangereux, des tailles hors
+  limites et des morceaux qui ne correspondent pas à l'offre. Rien n'est écrit hors du dossier de
+  réception.
+- Tests réels en boucle locale (TCP + TLS, deux tâches) : fichier de 2 Mio + 100 octets intact,
+  reprise avec seulement les morceaux manquants, nom `../` refusé, morceau corrompu refusé, offre
+  au-dessus de la limite refusée, appairage avec un pair inconnu refusé, appairage entre deux
+  appareils de confiance accepté. Une mutation (vérification par morceau désactivée) fait échouer
+  le test correspondant.
+- `security.tls_session` est maintenant exercé par ces tests (handshake réel, clé d'appairage
+  identique des deux côtés).
+- Corrigé : `SSL_CTX_set_min_proto_version` est une macro dans OpenSSL 3 ; l'appel réel est
+  `SSL_CTX_ctrl` avec la commande 123.
+
 ### Non fait
 
 - Découverte, réseau, transfert, chiffrement, interface : Phases 3 à 5.
-- Vérification d'intégrité par morceau côté transfert : Phase 3.
 - Windows et macOS : pas de lien configuré, non testés.

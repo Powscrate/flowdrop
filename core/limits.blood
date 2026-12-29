@@ -27,3 +27,7 @@ pub const PEER_PORT: u16 = 53317;
 pub const DISCOVERY_PORT: u16 = 53318;
 /// Local UI port, bound to loopback only.
 pub const UI_PORT: u16 = 53380;
+/// Most chunks one offer may describe. Bounds the offer's hash list to 2 MiB.
+pub const MAX_OFFER_CHUNKS: u64 = 65536;
+/// Largest frame payload accepted: one full chunk plus its header and room for an offer.
+pub const MAX_FRAME_BYTES: u64 = 16 * 1024 * 1024 + 64 * 1024;

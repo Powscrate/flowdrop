@@ -7,12 +7,16 @@ namespace flowdrop.security
 
 /// The OpenSSL calls FlowDrop makes. Provided at the root of a program or test:
 /// `provide { flowdrop.security.TlsSys } { ... }`.
-pub extern service TlsSys {
+///
+/// `shareable`: OpenSSL 3 is thread-safe when each `SSL_CTX`, `SSL` and `BIO` is used by one thread at
+/// a time, which holds here: every session is created, used and freed by the task that owns it.
+pub shareable extern service TlsSys {
     fn TLS_client_method() -> u64 = "TLS_client_method"
     fn TLS_server_method() -> u64 = "TLS_server_method"
     fn SSL_CTX_new(method: u64) -> u64 = "SSL_CTX_new"
     fn SSL_CTX_free(ctx: u64) = "SSL_CTX_free"
-    fn SSL_CTX_set_min_proto_version(ctx: u64, version: i32) -> i32 = "SSL_CTX_set_min_proto_version"
+    // SSL_CTX_set_min_proto_version is a macro in OpenSSL 3; this is the call it expands to.
+    fn SSL_CTX_ctrl(ctx: u64, cmd: i32, larg: i64, parg: u64) -> i64 = "SSL_CTX_ctrl"
     fn SSL_CTX_use_certificate_file(ctx: u64, @ptr path: [u8], kind: i32) -> i32 = "SSL_CTX_use_certificate_file"
     fn SSL_CTX_use_PrivateKey_file(ctx: u64, @ptr path: [u8], kind: i32) -> i32 = "SSL_CTX_use_PrivateKey_file"
     fn SSL_CTX_check_private_key(ctx: u64) -> i32 = "SSL_CTX_check_private_key"
@@ -29,7 +33,6 @@ pub extern service TlsSys {
     fn SSL_get1_peer_certificate(ssl: u64) -> u64 = "SSL_get1_peer_certificate"
     fn SSL_export_keying_material(ssl: u64, @ptr mut out: [u8], olen: u64, @ptr label: [u8], llen: u64, @ptr context: [u8], clen: u64, use_context: i32) -> i32 = "SSL_export_keying_material"
     fn SSL_get_verify_result(ssl: u64) -> i64 = "SSL_get_verify_result"
-    fn signal(sig: i32, handler: u64) -> u64 = "signal"
     fn X509_free(cert: u64) = "X509_free"
     fn X509_digest(cert: u64, md: u64, @ptr mut out: [u8], mut len: u32) -> i32 = "X509_digest"
     fn X509_new() -> u64 = "X509_new"
@@ -75,8 +78,8 @@ pub enum TlsError {
 /// Node-local identity: PEM certificate and key on disk, plus the certificate fingerprint.
 @derive(std.Show, std.Eq)
 pub struct Identity {
-    cert_path: str,
-    key_path: str,
+    pub cert_path: str,
+    pub key_path: str,
 }
 
 /// NUL-terminated copy of `s`, for C `const char *` arguments.

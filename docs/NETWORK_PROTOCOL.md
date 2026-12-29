@@ -42,11 +42,42 @@ Il sera mis à jour quand le code existera. Les constantes citées sont dans `fl
 
 ## Reprise
 
-- Un transfert est découpé en morceaux de taille fixe (`core.chunks`).
-- Chaque morceau reçu est vérifié avant d'être compté comme reçu, avec SHA-256 (`security.digest`).
-  Le hachage existe ; l'intégration au protocole reste à faire.
-- Le fichier partiel est écrit dans un fichier temporaire isolé, renommé seulement quand il est
-  complet et vérifié.
+- Un transfert est découpé en morceaux de taille fixe (`core.chunks`). Taille par défaut 1 Mio ;
+  elle grandit si le fichier dépasse 65 536 morceaux (`MAX_OFFER_CHUNKS`).
+- Chaque morceau est vérifié par SHA-256 avant d'être écrit (`security.digest`). Le hachage de
+  chaque morceau et du fichier entier est donné dans l'offre.
+- Le fichier partiel est `<nom>.part`, renommé vers `<nom>` seulement quand le fichier entier
+  correspond à son empreinte. Un nom déjà pris devient `nom (2)`, `nom (3)`, etc.
+- Reprise : à l'offre, le récepteur relit le `.part`, hache chaque morceau et annonce ceux qui sont
+  déjà corrects. L'émetteur n'envoie que les autres (`transfer.engine`).
+
+## Transfert (format des trames, Phase 3)
+
+Ce format est binaire. Il ne suit pas la règle « contrôle en JSON » : c'est un choix de la
+Phase 3, à réviser si les messages de contrôle deviennent JSON.
+
+Trame : `kind: u8`, `longueur: u32` (big-endian, octets de charge utile seulement), charge utile.
+Longueur refusée au-delà de `MAX_FRAME_BYTES` avant lecture.
+
+| Kind | Sens | Charge utile |
+|---|---|---|
+| 1 `OFFER` | émetteur → récepteur | `nom_len u32`, `nom`, `taille u64`, `morceau u32`, `sha256 du fichier [32]`, `n u32`, `n × sha256 du morceau [32]` |
+| 2 `ACCEPT` | récepteur → émetteur | bitmap : bit `i` (octet `i/8`, bit `i%8`) à 1 si le morceau `i` est déjà correct |
+| 3 `REJECT` | récepteur → émetteur | motif en texte (« unsafe file name », « file too large », …) |
+| 4 `CHUNK` | émetteur → récepteur | `index u32`, octets du morceau |
+| 5 `FINISH` | émetteur → récepteur | vide |
+| 6 `RESULT` | récepteur → émetteur | `statut u8` (0 ok, 1 hachage, 2 morceaux manquants, 3 E/S), `octets u64` |
+
+Déroulement : OFFER → ACCEPT (ou REJECT) → CHUNK pour chaque morceau manquant → FINISH → RESULT.
+
+Vérifications du récepteur, avant toute écriture : nom sûr (`security.names.is_safe_name`), taille
+≤ limite configurée (`max_file_bytes`) et ≤ `MAX_FILE_BYTES`, taille de morceau dans les bornes,
+nombre de morceaux cohérent avec la taille, nombre d'empreintes ≤ `MAX_OFFER_CHUNKS`. Chaque
+morceau reçu : index dans les bornes, longueur exacte, empreinte égale à celle de l'offre. Enfin,
+empreinte du fichier entier avant le renommage.
+
+Non fait : plusieurs flux parallèles (`parallel_streams` de la configuration n'est pas utilisé),
+accusés par morceau, progression et ETA côté transfert (les fonctions `core.progress` existent).
 
 ## Interface locale
 

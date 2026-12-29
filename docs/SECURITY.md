@@ -18,13 +18,13 @@ aucun comportement réseau n'est sûr à ce stade.
 | Nom dangereux | `CON`, `a:b`, `x/y`, `name.` | Règles de nom sûr (`security.names`) | fait, testé |
 | Nom trop long | Nom de 10 Mo | Limite de 200 octets par nom, 1024 par chemin, 32 segments | fait, testé |
 | Entrée JSON piégée | Configuration corrompue ou hostile | Décodage typé, validation champ par champ (`config.parse`) | fait, testé |
-| Lien symbolique à la réception | Un fichier existant est un lien vers `/etc` | À vérifier à l'écriture (Phase 3) | à faire |
-| Appareil usurpé | Un faux appareil se fait passer pour un appairé | Appairage explicite, empreinte épinglée, SAS à 6 chiffres | à faire (Phase 3) |
+| Lien symbolique à la réception | Un `nom.part` existant est un lien vers `/etc` | Ouverture en `ReadWriteCreateNoFollow` ; testé (le lien est refusé, la cible reste intacte). Le dossier de réception lui-même n'est pas protégé contre un lien posé par un autre processus | fait (Linux) |
+| Appareil usurpé | Un faux appareil se fait passer pour un appairé | Mode `Paired` : certificat du pair obligatoire dans le paquet de confiance ; testé (pair inconnu refusé des deux côtés). SAS, UI et alerte sur empreinte changée : à faire | partiel |
 | Appareil découvert approuvé automatiquement | Un pair annonce un nom connu | Aucune confiance automatique. `auto_accept` est faux par défaut | règle en place dans la configuration ; logique à faire |
 | Exécution du fichier reçu | Un script est lancé à la réception | Aucune ouverture automatique, jamais | règle de conception |
 | Dépassement mémoire | Un pair envoie une trame de 4 Go | Limites `MAX_JSON_BODY` (8 Mio) et `MAX_CHUNK_BYTES` (16 Mio) | constantes définies, non appliquées au réseau |
 | Fuite de secrets dans les journaux | Code d'appairage écrit dans un log | Convention : pas de secret dans `msg` (`logging.log`) | convention, pas de filtre automatique |
-| Intégrité des données | Morceau corrompu ou modifié | SHA-256 via OpenSSL (`security.digest`), Linux | fait pour le hachage ; vérification par morceau à faire (Phase 3) |
+| Intégrité des données | Morceau corrompu ou modifié | SHA-256 par morceau et du fichier entier (`security.digest`), refus au premier morceau faux ; testé | fait (Linux) |
 
 ## Règles de conception
 

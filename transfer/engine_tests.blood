@@ -1,0 +1,513 @@
+namespace flowdrop.transfer
+
+/// `n` bytes of a fixed pattern, so every test can rebuild the expected content.
+priv fn pattern(n: u64) -> std.bytes.Bytes {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < n {
+        b.push_byte(((i * 7) % 251).to_u8())
+        i = i + 1
+    }
+    b
+}
+
+/// Writes an identity under `home` and returns it with its fingerprint.
+priv fn make_identity(home: str, name: str) -> (flowdrop.security.Identity, str) needs { flowdrop.security.TlsSys, std.sys.Fs } fails { flowdrop.security.TlsError, std.sys.IoError, std.Malformed } {
+    let id: flowdrop.security.Identity = flowdrop.security.Identity { cert_path: "${home}/${name}.pem", key_path: "${home}/${name}.key" }
+    let fp: str = flowdrop.security.create_identity(id.cert_path, id.key_path, name)?
+    (id, fp)
+}
+
+/// Receiver end: accepts one TCP connection on `l`, runs the TLS server side, receives one file.
+priv fn run_receiver(l: std.os.Fd, dir: str, id: flowdrop.security.Identity, mode: flowdrop.security.TrustMode, bundle: str, max_bytes: u64) -> SessionOutcome needs { flowdrop.security.TlsSys, flowdrop.security.Sha256Sys, std.sys.Fs, std.sys.Net } fails { flowdrop.security.TlsError, WireError, TransferError, std.sys.IoError, flowdrop.security.DigestError, std.Malformed } {
+    let fd: std.os.Fd = std.sys.Net.accept(l)?
+    defer std.sys.Net.close_quiet(move fd)
+    let raw: i32 = fd.borrow().raw_fd()
+    let c: flowdrop.security.TlsContext = flowdrop.security.TlsContext.server(id, mode, bundle)?
+    defer flowdrop.security.TlsContext.free_quiet(mut c)
+    let s: flowdrop.security.TlsSession = flowdrop.security.TlsSession.open(mut c, raw)?
+    defer flowdrop.security.TlsSession.free_quiet(mut s)
+    receive_file(mut s, dir, max_bytes)?
+}
+
+/// Sender end: connects to `port`, runs the TLS client side, sends one file.
+priv fn run_sender(port: u16, src: str, name: str, id: flowdrop.security.Identity, mode: flowdrop.security.TrustMode, bundle: str) -> SessionOutcome needs { flowdrop.security.TlsSys, flowdrop.security.Sha256Sys, std.sys.Fs, std.sys.Net } fails { flowdrop.security.TlsError, WireError, TransferError, std.sys.IoError, flowdrop.security.DigestError, std.Malformed } {
+    let fd: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer std.sys.Net.close_quiet(move fd)
+    let raw: i32 = fd.borrow().raw_fd()
+    let c: flowdrop.security.TlsContext = flowdrop.security.TlsContext.client(id, mode, bundle)?
+    defer flowdrop.security.TlsContext.free_quiet(mut c)
+    let s: flowdrop.security.TlsSession = flowdrop.security.TlsSession.open(mut c, raw)?
+    defer flowdrop.security.TlsSession.free_quiet(mut s)
+    send_file(mut s, src, name)?
+}
+
+/// Receiver task body: `None` when the transfer failed. The reason is what the peer was told.
+priv fn receiver_task(l: std.os.Fd, dir: str, id: flowdrop.security.Identity, mode: flowdrop.security.TrustMode, bundle: str, max_bytes: u64) -> Option<SessionOutcome> needs { flowdrop.security.TlsSys, flowdrop.security.Sha256Sys, std.sys.Fs, std.sys.Net } {
+    try {
+        .Some(run_receiver(l, dir, id, mode, bundle, max_bytes)?)
+    } catch {
+        flowdrop.security.TlsError.Context => .None,
+        flowdrop.security.TlsError.Certificate => .None,
+        flowdrop.security.TlsError.Key => .None,
+        flowdrop.security.TlsError.Handshake => .None,
+        flowdrop.security.TlsError.Verify => .None,
+        flowdrop.security.TlsError.Io => .None,
+        flowdrop.security.TlsError.Closed => .None,
+        flowdrop.security.TlsError.Export => .None,
+        flowdrop.security.DigestError.Alloc => .None,
+        flowdrop.security.DigestError.Init => .None,
+        flowdrop.security.DigestError.Update => .None,
+        flowdrop.security.DigestError.Final => .None,
+        flowdrop.security.DigestError.AlreadyFinished => .None,
+        TransferError.Refused => .None,
+        TransferError.Unsafe => .None,
+        TransferError.TooLarge => .None,
+        TransferError.Protocol => .None,
+        TransferError.Mismatch => .None,
+        TransferError.Missing => .None,
+        TransferError.Local => .None,
+        WireError.Truncated => .None,
+        WireError.TooLarge => .None,
+        WireError.BadKind => .None,
+        WireError.BadOffer => .None,
+        WireError.BadIndex => .None,
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+}
+
+/// Sender task body: `None` when the transfer failed.
+priv fn sender_task(port: u16, src: str, name: str, id: flowdrop.security.Identity, mode: flowdrop.security.TrustMode, bundle: str) -> Option<SessionOutcome> needs { flowdrop.security.TlsSys, flowdrop.security.Sha256Sys, std.sys.Fs, std.sys.Net } {
+    try {
+        .Some(run_sender(port, src, name, id, mode, bundle)?)
+    } catch {
+        flowdrop.security.TlsError.Context => .None,
+        flowdrop.security.TlsError.Certificate => .None,
+        flowdrop.security.TlsError.Key => .None,
+        flowdrop.security.TlsError.Handshake => .None,
+        flowdrop.security.TlsError.Verify => .None,
+        flowdrop.security.TlsError.Io => .None,
+        flowdrop.security.TlsError.Closed => .None,
+        flowdrop.security.TlsError.Export => .None,
+        flowdrop.security.DigestError.Alloc => .None,
+        flowdrop.security.DigestError.Init => .None,
+        flowdrop.security.DigestError.Update => .None,
+        flowdrop.security.DigestError.Final => .None,
+        flowdrop.security.DigestError.AlreadyFinished => .None,
+        TransferError.Refused => .None,
+        TransferError.Unsafe => .None,
+        TransferError.TooLarge => .None,
+        TransferError.Protocol => .None,
+        TransferError.Mismatch => .None,
+        TransferError.Missing => .None,
+        TransferError.Local => .None,
+        WireError.Truncated => .None,
+        WireError.TooLarge => .None,
+        WireError.BadKind => .None,
+        WireError.BadOffer => .None,
+        WireError.BadIndex => .None,
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+}
+
+/// The value, or a failed test when it is missing.
+priv fn must(move o: Option<SessionOutcome>) -> SessionOutcome fails { TransferError } {
+    match o {
+        .Some(v) => v,
+        .None => fail TransferError.Local,
+    }
+}
+
+/// `true` when `o` holds exactly `want`.
+priv fn text_is(o: Option<str>, want: str) -> bool {
+    match o {
+        .Some(t) => t == want,
+        .None => false,
+    }
+}
+
+/// Writes `bytes` to `path`.
+priv fn write_bytes(path: str, bytes: [u8]) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(path, bytes)?
+}
+
+/// Reads `path` whole.
+priv fn read_all(path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError } {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let _ = std.sys.Fs.read_at(fd, 0, std.sys.Fs.stat_fd(fd)?.len, mut b)?
+    b
+}
+
+test "transfer: a 2 MiB + 100 byte file arrives intact over TLS loopback" {
+    provide { flowdrop.security.TlsSys, flowdrop.security.Sha256Sys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("flowdrop-xfer")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home: str = std.r#test.TempDir.path(tmp)
+        let src: str = "${home}/src.bin"
+        let dst: str = "${home}/recv"
+        std.sys.Fs.make_dir_all(dst)?
+        let content: std.bytes.Bytes = pattern(2 * 1024 * 1024 + 100)
+        write_bytes(src, content.view_of())?
+        let (sid, sfp) = make_identity(home, "server")?
+        let (cid, cfp) = make_identity(home, "client")?
+
+        let l: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move l)
+        let port: u16 = std.sys.Net.local_port(l)?
+        let (rcv, snd) = scope {
+            let tr = fork { receiver_task(l, dst, sid, flowdrop.security.TrustMode.Pairing, "", flowdrop.core.MAX_FILE_BYTES) }
+            let ts = fork { sender_task(port, src, "bundle.bin", cid, flowdrop.security.TrustMode.Pairing, "") }
+            let so = std.tasks.Task.join_ok(move ts)
+            let ro = std.tasks.Task.join_ok(move tr)
+            (ro, so)
+        }
+        let rcv: SessionOutcome = must(move rcv)?
+        let snd: SessionOutcome = must(move snd)?
+        assert rcv.name == "bundle.bin"
+        assert rcv.size == 2 * 1024 * 1024 + 100
+        assert rcv.chunk_count == 3
+        assert rcv.chunks_moved == 3
+        assert rcv.chunks_kept == 0
+        assert snd.chunks_moved == 3
+        assert rcv.key == snd.key
+        assert rcv.key.len() == 64
+        let got: std.bytes.Bytes = read_all("${dst}/bundle.bin")?
+        assert got.len() == content.len()
+        assert flowdrop.security.sha256(got.view_of())? == flowdrop.security.sha256(content.view_of())?
+        assert !std.sys.Fs.exists("${dst}/bundle.bin.part")?
+        assert sfp != cfp
+    }
+}
+
+test "transfer: an interrupted partial file resumes and only bad chunks are resent" {
+    provide { flowdrop.security.TlsSys, flowdrop.security.Sha256Sys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("flowdrop-resume")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home: str = std.r#test.TempDir.path(tmp)
+        let src: str = "${home}/src.bin"
+        let dst: str = "${home}/recv"
+        std.sys.Fs.make_dir_all(dst)?
+        let content: std.bytes.Bytes = pattern(2 * 1024 * 1024 + 100)
+        write_bytes(src, content.view_of())?
+        // The first chunk (1 MiB) survived; the rest is junk.
+        let partial: std.bytes.Bytes = std.bytes.Bytes.new()
+        partial.push_bytes(content.view_of()[0..1024 * 1024])
+        let j: u64 = 0
+        while j < 1024 * 1024 + 100 {
+            partial.push_byte(255u8)
+            j = j + 1
+        }
+        write_bytes("${dst}/bundle.bin.part", partial.view_of())?
+        let (sid, sfp) = make_identity(home, "server")?
+        let (cid, cfp) = make_identity(home, "client")?
+
+        let l: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move l)
+        let port: u16 = std.sys.Net.local_port(l)?
+        let (rcv, snd) = scope {
+            let tr = fork { receiver_task(l, dst, sid, flowdrop.security.TrustMode.Pairing, "", flowdrop.core.MAX_FILE_BYTES) }
+            let ts = fork { sender_task(port, src, "bundle.bin", cid, flowdrop.security.TrustMode.Pairing, "") }
+            let so = std.tasks.Task.join_ok(move ts)
+            let ro = std.tasks.Task.join_ok(move tr)
+            (ro, so)
+        }
+        let rcv: SessionOutcome = must(move rcv)?
+        let snd: SessionOutcome = must(move snd)?
+        assert rcv.chunks_kept == 1
+        assert rcv.chunks_moved == 2
+        assert snd.chunks_moved == 2
+        assert snd.chunks_kept == 1
+        let got: std.bytes.Bytes = read_all("${dst}/bundle.bin")?
+        assert flowdrop.security.sha256(got.view_of())? == flowdrop.security.sha256(content.view_of())?
+    }
+}
+
+test "transfer: a file name with a traversal segment is refused before any write" {
+    provide { flowdrop.security.TlsSys, flowdrop.security.Sha256Sys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("flowdrop-evil")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home: str = std.r#test.TempDir.path(tmp)
+        let dst: str = "${home}/recv"
+        std.sys.Fs.make_dir_all(dst)?
+        let (sid, sfp) = make_identity(home, "server")?
+        let (cid, cfp) = make_identity(home, "client")?
+        let l: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move l)
+        let port: u16 = std.sys.Net.local_port(l)?
+        let (refused, answer) = scope {
+            let tr = fork { receiver_task(l, dst, sid, flowdrop.security.TrustMode.Pairing, "", flowdrop.core.MAX_FILE_BYTES) }
+            let ts = fork { rogue_offer_task(port, cid, "../escape.bin", 0) }
+            let a = std.tasks.Task.join_ok(move ts)
+            let r = std.tasks.Task.join_ok(move tr)
+            (r, a)
+        }
+        assert refused is .None
+        assert text_is(answer, "unsafe file name")
+        assert !std.sys.Fs.exists("${home}/escape.bin")?
+    }
+}
+
+/// A peer that sends an offer with `name` and reads the answer. Returns the receiver's reason.
+priv fn rogue_offer(port: u16, id: flowdrop.security.Identity, name: str, size: u64) -> str needs { flowdrop.security.TlsSys, flowdrop.security.Sha256Sys, std.sys.Net } fails { flowdrop.security.TlsError, WireError, std.sys.IoError, std.Malformed, TransferError } {
+    let fd: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer std.sys.Net.close_quiet(move fd)
+    let raw: i32 = fd.borrow().raw_fd()
+    let c: flowdrop.security.TlsContext = flowdrop.security.TlsContext.client(id, flowdrop.security.TrustMode.Pairing, "")?
+    defer flowdrop.security.TlsContext.free_quiet(mut c)
+    let s: flowdrop.security.TlsSession = flowdrop.security.TlsSession.open(mut c, raw)?
+    defer flowdrop.security.TlsSession.free_quiet(mut s)
+    let count: u64 = flowdrop.core.chunk_count(size, 65536)
+    let zeros: std.bytes.Bytes = std.bytes.Bytes.new()
+    let z: u64 = 0
+    while z < count * 32 + 32 {
+        zeros.push_byte(0u8)
+        z = z + 1
+    }
+    let offer: std.bytes.Bytes = encode_offer(name, size, 65536, zeros.view_of()[0..32], zeros.view_of()[32..32 + count * 32], count)?
+    write_frame(mut s, KIND_OFFER, offer.view_of())?
+    let reply: Frame = read_frame(mut s, flowdrop.core.MAX_FRAME_BYTES)?
+    if reply.kind != KIND_REJECT {
+        fail TransferError.Protocol
+    }
+    reply.payload.to_str()?
+}
+
+/// `rogue_offer` as a task body: the refusal text, or `None` when the exchange broke.
+priv fn rogue_offer_task(port: u16, id: flowdrop.security.Identity, name: str, size: u64) -> Option<str> needs { flowdrop.security.TlsSys, flowdrop.security.Sha256Sys, std.sys.Net } {
+    try {
+        .Some(rogue_offer(port, id, name, size)?)
+    } catch {
+        flowdrop.security.TlsError.Context => .None,
+        flowdrop.security.TlsError.Certificate => .None,
+        flowdrop.security.TlsError.Key => .None,
+        flowdrop.security.TlsError.Handshake => .None,
+        flowdrop.security.TlsError.Verify => .None,
+        flowdrop.security.TlsError.Io => .None,
+        flowdrop.security.TlsError.Closed => .None,
+        flowdrop.security.TlsError.Export => .None,
+        TransferError.Refused => .None,
+        TransferError.Unsafe => .None,
+        TransferError.TooLarge => .None,
+        TransferError.Protocol => .None,
+        TransferError.Mismatch => .None,
+        TransferError.Missing => .None,
+        TransferError.Local => .None,
+        WireError.Truncated => .None,
+        WireError.TooLarge => .None,
+        WireError.BadKind => .None,
+        WireError.BadOffer => .None,
+        WireError.BadIndex => .None,
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+}
+
+test "transfer: a chunk whose bytes do not match the offered hash is refused" {
+    provide { flowdrop.security.TlsSys, flowdrop.security.Sha256Sys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("flowdrop-corrupt")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home: str = std.r#test.TempDir.path(tmp)
+        let dst: str = "${home}/recv"
+        std.sys.Fs.make_dir_all(dst)?
+        let (sid, sfp) = make_identity(home, "server")?
+        let (cid, cfp) = make_identity(home, "client")?
+        let l: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move l)
+        let port: u16 = std.sys.Net.local_port(l)?
+        let (refused, status) = scope {
+            let tr = fork { receiver_task(l, dst, sid, flowdrop.security.TrustMode.Pairing, "", flowdrop.core.MAX_FILE_BYTES) }
+            let ts = fork { rogue_corrupt_task(port, cid) }
+            let st = std.tasks.Task.join_ok(move ts)
+            let r = std.tasks.Task.join_ok(move tr)
+            (r, st)
+        }
+        assert refused is .None
+        assert status == .Some(STATUS_HASH_MISMATCH)
+        assert !std.sys.Fs.exists("${dst}/bad.bin")?
+    }
+}
+
+/// A peer that offers 10 bytes honestly, then sends different bytes for the one chunk.
+priv fn rogue_corrupt(port: u16, id: flowdrop.security.Identity) -> u8 needs { flowdrop.security.TlsSys, flowdrop.security.Sha256Sys, std.sys.Net } fails { flowdrop.security.TlsError, WireError, std.sys.IoError, flowdrop.security.DigestError, TransferError } {
+    let fd: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer std.sys.Net.close_quiet(move fd)
+    let raw: i32 = fd.borrow().raw_fd()
+    let c: flowdrop.security.TlsContext = flowdrop.security.TlsContext.client(id, flowdrop.security.TrustMode.Pairing, "")?
+    defer flowdrop.security.TlsContext.free_quiet(mut c)
+    let s: flowdrop.security.TlsSession = flowdrop.security.TlsSession.open(mut c, raw)?
+    defer flowdrop.security.TlsSession.free_quiet(mut s)
+    let honest: std.bytes.Bytes = pattern(10)
+    let hashes: std.bytes.Bytes = std.bytes.Bytes.new()
+    hashes.push_bytes(flowdrop.security.sha256(honest.view_of())?)
+    let fh: std.bytes.Bytes = std.bytes.Bytes.new()
+    fh.push_bytes(flowdrop.security.sha256(honest.view_of())?)
+    let offer: std.bytes.Bytes = encode_offer("bad.bin", 10, 65536, fh.view_of(), hashes.view_of(), 1)?
+    write_frame(mut s, KIND_OFFER, offer.view_of())?
+    let reply: Frame = read_frame(mut s, flowdrop.core.MAX_FRAME_BYTES)?
+    if reply.kind != KIND_ACCEPT {
+        fail TransferError.Protocol
+    }
+    let body: std.bytes.Bytes = std.bytes.Bytes.new()
+    put_u32(mut body, 0)
+    body.push_bytes(std.bytes.of_str("0123456789"))
+    write_frame(mut s, KIND_CHUNK, body.view_of())?
+    let result: Frame = read_frame(mut s, flowdrop.core.MAX_FRAME_BYTES)?
+    result.payload.view_of()[0]
+}
+
+/// `rogue_corrupt` as a task body.
+priv fn rogue_corrupt_task(port: u16, id: flowdrop.security.Identity) -> Option<u8> needs { flowdrop.security.TlsSys, flowdrop.security.Sha256Sys, std.sys.Net } {
+    try {
+        .Some(rogue_corrupt(port, id)?)
+    } catch {
+        flowdrop.security.TlsError.Context => .None,
+        flowdrop.security.TlsError.Certificate => .None,
+        flowdrop.security.TlsError.Key => .None,
+        flowdrop.security.TlsError.Handshake => .None,
+        flowdrop.security.TlsError.Verify => .None,
+        flowdrop.security.TlsError.Io => .None,
+        flowdrop.security.TlsError.Closed => .None,
+        flowdrop.security.TlsError.Export => .None,
+        flowdrop.security.DigestError.Alloc => .None,
+        flowdrop.security.DigestError.Init => .None,
+        flowdrop.security.DigestError.Update => .None,
+        flowdrop.security.DigestError.Final => .None,
+        flowdrop.security.DigestError.AlreadyFinished => .None,
+        TransferError.Refused => .None,
+        TransferError.Unsafe => .None,
+        TransferError.TooLarge => .None,
+        TransferError.Protocol => .None,
+        TransferError.Mismatch => .None,
+        TransferError.Missing => .None,
+        TransferError.Local => .None,
+        WireError.Truncated => .None,
+        WireError.TooLarge => .None,
+        WireError.BadKind => .None,
+        WireError.BadOffer => .None,
+        WireError.BadIndex => .None,
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+test "transfer: paired mode with an unknown peer is refused on both ends" {
+    provide { flowdrop.security.TlsSys, flowdrop.security.Sha256Sys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("flowdrop-paired")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home: str = std.r#test.TempDir.path(tmp)
+        let dst: str = "${home}/recv"
+        std.sys.Fs.make_dir_all(dst)?
+        let src: str = "${home}/src.bin"
+        write_bytes(src, pattern(1000).view_of())?
+        let (sid, sfp) = make_identity(home, "server")?
+        let (cid, cfp) = make_identity(home, "client")?
+        let (stranger, tfp) = make_identity(home, "stranger")?
+        // Both sides trust only the stranger: neither the server nor the client is in the bundle.
+        flowdrop.security.TrustStore.add(home, "stranger", tfp, std.sys.Fs.read_text(stranger.cert_path)?)?
+        let bundle: str = flowdrop.security.TrustStore.bundle_path(home)
+        let l: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move l)
+        let port: u16 = std.sys.Net.local_port(l)?
+        let (rr, sr) = scope {
+            let tr = fork { receiver_task(l, dst, sid, flowdrop.security.TrustMode.Paired, bundle, flowdrop.core.MAX_FILE_BYTES) }
+            let ts = fork { sender_task(port, src, "x.bin", cid, flowdrop.security.TrustMode.Paired, bundle) }
+            let s1 = std.tasks.Task.join_ok(move ts)
+            let r1 = std.tasks.Task.join_ok(move tr)
+            (r1, s1)
+        }
+        assert rr is .None
+        assert sr is .None
+    }
+}
+
+test "transfer: paired mode between two trusted devices transfers the file" {
+    provide { flowdrop.security.TlsSys, flowdrop.security.Sha256Sys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("flowdrop-paired-ok")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home: str = std.r#test.TempDir.path(tmp)
+        let dst: str = "${home}/recv"
+        std.sys.Fs.make_dir_all(dst)?
+        let src: str = "${home}/src.bin"
+        write_bytes(src, pattern(5000).view_of())?
+        let (sid, sfp) = make_identity(home, "server")?
+        let (cid, cfp) = make_identity(home, "client")?
+        // Each device trusts the other: both certificates go into the shared bundle.
+        flowdrop.security.TrustStore.add(home, "server", sfp, std.sys.Fs.read_text(sid.cert_path)?)?
+        flowdrop.security.TrustStore.add(home, "client", cfp, std.sys.Fs.read_text(cid.cert_path)?)?
+        let bundle: str = flowdrop.security.TrustStore.bundle_path(home)
+        let l: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move l)
+        let port: u16 = std.sys.Net.local_port(l)?
+        let (rr, sr) = scope {
+            let tr = fork { receiver_task(l, dst, sid, flowdrop.security.TrustMode.Paired, bundle, flowdrop.core.MAX_FILE_BYTES) }
+            let ts = fork { sender_task(port, src, "ok.bin", cid, flowdrop.security.TrustMode.Paired, bundle) }
+            let s1 = std.tasks.Task.join_ok(move ts)
+            let r1 = std.tasks.Task.join_ok(move tr)
+            (r1, s1)
+        }
+        let rcv: SessionOutcome = must(move rr)?
+        let snd: SessionOutcome = must(move sr)?
+        assert rcv.key == snd.key
+        assert rcv.chunks_moved == 1
+        let got: std.bytes.Bytes = read_all("${dst}/ok.bin")?
+        assert flowdrop.security.sha256(got.view_of())? == flowdrop.security.sha256(pattern(5000).view_of())?
+    }
+}
+
+test "transfer: an offer above the configured size limit is refused before any write" {
+    provide { flowdrop.security.TlsSys, flowdrop.security.Sha256Sys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("flowdrop-limit")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home: str = std.r#test.TempDir.path(tmp)
+        let dst: str = "${home}/recv"
+        std.sys.Fs.make_dir_all(dst)?
+        let (sid, sfp) = make_identity(home, "server")?
+        let (cid, cfp) = make_identity(home, "client")?
+        let l: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move l)
+        let port: u16 = std.sys.Net.local_port(l)?
+        let (refused, answer) = scope {
+            let tr = fork { receiver_task(l, dst, sid, flowdrop.security.TrustMode.Pairing, "", 1000) }
+            let ts = fork { rogue_offer_task(port, cid, "big.bin", 5000) }
+            let a = std.tasks.Task.join_ok(move ts)
+            let r = std.tasks.Task.join_ok(move tr)
+            (r, a)
+        }
+        assert refused is .None
+        assert text_is(answer, "file too large")
+        assert !std.sys.Fs.exists("${dst}/big.bin.part")?
+    }
+}
+
+test "transfer: a partial file that is a symbolic link is refused, and its target is untouched" {
+    provide { flowdrop.security.TlsSys, flowdrop.security.Sha256Sys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("flowdrop-symlink")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home: str = std.r#test.TempDir.path(tmp)
+        let dst: str = "${home}/recv"
+        std.sys.Fs.make_dir_all(dst)?
+        let victim: str = "${home}/victim.txt"
+        write_bytes(victim, std.bytes.of_str("keep me").view_of())?
+        std.sys.Fs.symlink(victim, "${dst}/bundle.bin.part")?
+        let src: str = "${home}/src.bin"
+        write_bytes(src, pattern(1000).view_of())?
+        let (sid, sfp) = make_identity(home, "server")?
+        let (cid, cfp) = make_identity(home, "client")?
+        let l: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move l)
+        let port: u16 = std.sys.Net.local_port(l)?
+        let (rr, sr) = scope {
+            let tr = fork { receiver_task(l, dst, sid, flowdrop.security.TrustMode.Pairing, "", flowdrop.core.MAX_FILE_BYTES) }
+            let ts = fork { sender_task(port, src, "bundle.bin", cid, flowdrop.security.TrustMode.Pairing, "") }
+            let s1 = std.tasks.Task.join_ok(move ts)
+            let r1 = std.tasks.Task.join_ok(move tr)
+            (r1, s1)
+        }
+        assert rr is .None
+        assert sr is .None
+        assert std.sys.Fs.read_text(victim)? == "keep me"
+    }
+}

@@ -38,7 +38,8 @@ priv fn build(id: Identity, mode: TrustMode, bundle: str, server: bool) -> TlsCo
     }
     let c: TlsContext = TlsContext { ctx: ctx, server: server }
     errdefer TlsContext.free_quiet(mut c)
-    if TlsSys.SSL_CTX_set_min_proto_version(ctx, 771) != 1 {
+    // SSL_CTRL_SET_MIN_PROTO_VERSION (123) with TLS 1.2 (0x0303)
+    if TlsSys.SSL_CTX_ctrl(ctx, 123, 771i64, 0) != 1i64 {
         fail TlsError.Context
     }
     let cert: std.bytes.Bytes = c_path(id.cert_path)

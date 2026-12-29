@@ -13,7 +13,7 @@ dossier correspond à un espace de noms (`flowdrop.<dossier>`).
 | Logging | `flowdrop.logging` | `log` | fait, testé |
 | Network Engine | `flowdrop.net` | — | Phase 3 |
 | Device Discovery | `flowdrop.discovery` | — | Phase 3 |
-| Transfer Engine | `flowdrop.transfer` | — | Phase 3 |
+| Transfer Engine | `flowdrop.transfer` | `wire`, `engine` | Phase 3 en cours : moteur testé en boucle locale TCP+TLS ; parallélisme et progression à faire |
 | Update System | `flowdrop.update` | — | Phase 6 |
 | Desktop UI | `flowdrop.ui` | — | Phase 4 |
 

@@ -1,0 +1,275 @@
+/// Transfer engine: one file over one TLS session, resumable, verified chunk by chunk.
+///
+/// Sender: hashes the file (whole file and every chunk) in one pass, sends an OFFER, reads the
+/// receiver's ACCEPT bitmap, then sends only the chunks the receiver lacks, then FINISH.
+/// Receiver: validates the offer, keeps a `<name>.part` file so an interrupted transfer resumes,
+/// checks the chunks it already holds, verifies every incoming chunk, checks the whole file, and
+/// renames the `.part` file into place. Nothing is written outside the download directory.
+namespace flowdrop.transfer
+
+/// Outcome of one side of a transfer. `key` is the hex of the session's pairing key, so the two
+/// sides can compare their SAS codes.
+pub struct SessionOutcome {
+    name: str,
+    size: u64,
+    chunk_count: u64,
+    chunks_moved: u64,
+    chunks_kept: u64,
+    key: str,
+}
+
+/// Chunk size for a file of `size` bytes: the default, raised so the file fits in
+/// `MAX_OFFER_CHUNKS` chunks. Zero-byte files use the default.
+pub fn plan_chunk_bytes(size: u64) -> u64 {
+    let d: u64 = flowdrop.core.DEFAULT_CHUNK_BYTES
+    if size == 0 {
+        return d
+    }
+    let needed: u64 = (size + flowdrop.core.MAX_OFFER_CHUNKS - 1) / flowdrop.core.MAX_OFFER_CHUNKS
+    if needed > d { needed } else { d }
+}
+
+/// Byte length of chunk `i` of a `size`-byte file cut into `chunk`-byte pieces.
+pub fn span_len(size: u64, chunk: u64, i: u64) -> u64 {
+    let left: u64 = size - i * chunk
+    if left < chunk { left } else { chunk }
+}
+
+/// Bit `i` of a bitmap, set.
+priv fn set_bit(mut bits: std.Vec<u8>, i: u64) -> () {
+    let k: u64 = i / 8
+    bits[k] = bits[k] | (1u8 << (i % 8).to_u8())
+}
+
+/// `len` bytes of `fd` at `at`. Fails `Local` when the file is shorter than asked.
+priv fn read_range(fd: std.os.Fd, at: u64, len: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError, TransferError } {
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let got: u64 = std.sys.Fs.read_at(fd, at, len, mut buf)?
+    if got != len {
+        fail TransferError.Local
+    }
+    buf
+}
+
+/// Sends a REJECT with `msg`, then fails with `e`.
+priv fn refuse(mut s: flowdrop.security.TlsSession, msg: str, e: TransferError) -> () needs { flowdrop.security.TlsSys } fails { flowdrop.security.TlsError, WireError, TransferError } {
+    write_frame(mut s, KIND_REJECT, std.bytes.of_str(msg).view_of())?
+    fail e
+}
+
+/// Sends `file` (already readable as `path`) to the receiver over `s` under the name `name`.
+pub fn send_file(mut s: flowdrop.security.TlsSession, path: str, name: str) -> SessionOutcome needs { flowdrop.security.TlsSys, flowdrop.security.Sha256Sys, std.sys.Fs } fails { flowdrop.security.TlsError, WireError, TransferError, std.sys.IoError, flowdrop.security.DigestError, std.Malformed } {
+    if !flowdrop.security.is_safe_name(name) {
+        fail TransferError.Unsafe
+    }
+    let st: std.sys.Stat = std.sys.Fs.stat(path)?
+    let size: u64 = st.len
+    if size > flowdrop.core.MAX_FILE_BYTES {
+        fail TransferError.TooLarge
+    }
+    let chunk: u64 = plan_chunk_bytes(size)
+    let count: u64 = flowdrop.core.chunk_count(size, chunk)
+    let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+
+    // Pass 1: whole-file hash and one hash per chunk.
+    let whole: flowdrop.security.Sha256Stream = flowdrop.security.Sha256Stream.new()?
+    defer flowdrop.security.Sha256Stream.free_quiet(mut whole)
+    let hashes: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < count {
+        let buf: std.bytes.Bytes = read_range(fd, i * chunk, span_len(size, chunk, i))?
+        flowdrop.security.Sha256Stream.update(mut whole, buf.view_of())?
+        hashes.push_bytes(flowdrop.security.sha256(buf.view_of())?)
+        i = i + 1
+    }
+    let file_hash: [u8; 32] = flowdrop.security.Sha256Stream.finish(mut whole)?
+
+    let offer: std.bytes.Bytes = encode_offer(name, size, chunk, file_hash, hashes.view_of(), count)?
+    write_frame(mut s, KIND_OFFER, offer.view_of())?
+
+    // The receiver answers with ACCEPT (bitmap) or REJECT.
+    let reply: Frame = read_frame(mut s, flowdrop.core.MAX_FRAME_BYTES)?
+    if reply.kind == KIND_REJECT {
+        fail TransferError.Refused
+    }
+    if reply.kind != KIND_ACCEPT || reply.payload.len() != bitmap_len(count) {
+        fail TransferError.Protocol
+    }
+    let have: [u8] = reply.payload.view_of()
+
+    // Pass 2: send what the receiver lacks.
+    let moved: u64 = 0
+    let kept: u64 = 0
+    i = 0
+    while i < count {
+        if bit_is_set(have, i) {
+            kept = kept + 1
+        } else {
+            let buf: std.bytes.Bytes = read_range(fd, i * chunk, span_len(size, chunk, i))?
+            let body: std.bytes.Bytes = std.bytes.Bytes.new()
+            put_u32(mut body, i)
+            body.push_bytes(buf.view_of())
+            write_frame(mut s, KIND_CHUNK, body.view_of())?
+            moved = moved + 1
+        }
+        i = i + 1
+    }
+    write_frame(mut s, KIND_FINISH, std.bytes.Bytes.new().view_of())?
+
+    let result: Frame = read_frame(mut s, flowdrop.core.MAX_FRAME_BYTES)?
+    if result.kind != KIND_RESULT || result.payload.len() < 1 {
+        fail TransferError.Protocol
+    }
+    let status: u8 = result.payload.view_of()[0]
+    if status == STATUS_HASH_MISMATCH {
+        fail TransferError.Mismatch
+    }
+    if status == STATUS_MISSING_CHUNKS {
+        fail TransferError.Missing
+    }
+    if status != STATUS_OK {
+        fail TransferError.Local
+    }
+    SessionOutcome { name: name.clone(), size: size, chunk_count: count, chunks_moved: moved, chunks_kept: kept, key: pairing_hex(s)? }
+}
+
+/// Hex of the session's pairing key, for SAS comparison.
+priv fn pairing_hex(s: flowdrop.security.TlsSession) -> str needs { flowdrop.security.TlsSys } fails { flowdrop.security.TlsError, std.Malformed } {
+    let k: std.Vec<u8> = flowdrop.security.TlsSession.pairing_key(s)?
+    flowdrop.security.hex_of(k.view_of())?
+}
+
+/// Receives one file into `dir` over `s`. Resumes from `<name>.part` when one is there.
+/// Offers larger than `max_bytes` (the configured `max_file_bytes`) are refused before any write.
+pub fn receive_file(mut s: flowdrop.security.TlsSession, dir: str, max_bytes: u64) -> SessionOutcome needs { flowdrop.security.TlsSys, flowdrop.security.Sha256Sys, std.sys.Fs } fails { flowdrop.security.TlsError, WireError, TransferError, std.sys.IoError, flowdrop.security.DigestError, std.Malformed } {
+    let first: Frame = read_frame(mut s, flowdrop.core.MAX_FRAME_BYTES)?
+    if first.kind != KIND_OFFER {
+        refuse(mut s, "expected an offer", TransferError.Protocol)?
+    }
+    let offer: Offer = try {
+        decode_offer(first.payload.view_of())?
+    } catch {
+        WireError.BadOffer => {
+            refuse(mut s, "malformed offer", TransferError.Protocol)?
+            fail TransferError.Protocol
+        },
+        _ => ?,
+    }
+    if !flowdrop.security.is_safe_name(offer.name) {
+        refuse(mut s, "unsafe file name", TransferError.Unsafe)?
+    }
+    if offer.size > max_bytes || offer.size > flowdrop.core.MAX_FILE_BYTES {
+        refuse(mut s, "file too large", TransferError.TooLarge)?
+    }
+    if offer.chunk_bytes < flowdrop.core.MIN_CHUNK_BYTES || offer.chunk_bytes > flowdrop.core.MAX_CHUNK_BYTES {
+        refuse(mut s, "bad chunk size", TransferError.Protocol)?
+    }
+    if offer.chunk_count != flowdrop.core.chunk_count(offer.size, offer.chunk_bytes) {
+        refuse(mut s, "chunk count does not match size", TransferError.Protocol)?
+    }
+
+    let name: str = free_name(dir, offer.name)?
+    let final_path: str = "${dir}/${name}"
+    let part_path: str = "${final_path}.part"
+    // NoFollow: a `.part` that is a symbolic link is refused, never written through.
+    let fd: std.os.Fd = std.sys.Fs.open(part_path, std.sys.OpenHow.ReadWriteCreateNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    if std.sys.Fs.stat_fd(fd)?.len != offer.size {
+        std.sys.Fs.truncate(fd, offer.size)?
+    }
+
+    // Keep the chunks already on disk that match the offer.
+    let count: u64 = offer.chunk_count
+    let bits: std.Vec<u8> = std.Vec.filled(bitmap_len(count), 0u8)
+    let kept: u64 = 0
+    let i: u64 = 0
+    while i < count {
+        let buf: std.bytes.Bytes = read_range(fd, i * offer.chunk_bytes, span_len(offer.size, offer.chunk_bytes, i))?
+        if flowdrop.security.sha256(buf.view_of())? == offer.hashes.view_of()[i * 32..i * 32 + 32] {
+            set_bit(mut bits, i)
+            kept = kept + 1
+        }
+        i = i + 1
+    }
+    write_frame(mut s, KIND_ACCEPT, bits.view_of())?
+
+    let moved: u64 = 0
+    loop {
+        let f: Frame = read_frame(mut s, flowdrop.core.MAX_FRAME_BYTES)?
+        if f.kind == KIND_FINISH {
+            break
+        }
+        if f.kind != KIND_CHUNK || f.payload.len() < 4 {
+            fail TransferError.Protocol
+        }
+        let p: [u8] = f.payload.view_of()
+        let index: u64 = get_u32(p, 0)?.to_u64()
+        if index >= count {
+            fail TransferError.Protocol
+        }
+        let data: [u8] = p[4..p.len()]
+        if data.len() != span_len(offer.size, offer.chunk_bytes, index) {
+            fail TransferError.Protocol
+        }
+        if flowdrop.security.sha256(data)? != offer.hashes.view_of()[index * 32..index * 32 + 32] {
+            send_result(mut s, STATUS_HASH_MISMATCH, 0)?
+            fail TransferError.Mismatch
+        }
+        std.sys.Fs.write_at(fd, index * offer.chunk_bytes, data)?
+        if !bit_is_set(bits.view_of(), index) {
+            set_bit(mut bits, index)
+            moved = moved + 1
+        }
+    }
+
+    // Every chunk present, and the whole file matches the offered hash.
+    let j: u64 = 0
+    while j < count {
+        if !bit_is_set(bits.view_of(), j) {
+            send_result(mut s, STATUS_MISSING_CHUNKS, 0)?
+            fail TransferError.Missing
+        }
+        j = j + 1
+    }
+    let whole: flowdrop.security.Sha256Stream = flowdrop.security.Sha256Stream.new()?
+    defer flowdrop.security.Sha256Stream.free_quiet(mut whole)
+    let k: u64 = 0
+    while k < count {
+        let buf: std.bytes.Bytes = read_range(fd, k * offer.chunk_bytes, span_len(offer.size, offer.chunk_bytes, k))?
+        flowdrop.security.Sha256Stream.update(mut whole, buf.view_of())?
+        k = k + 1
+    }
+    let got: [u8; 32] = flowdrop.security.Sha256Stream.finish(mut whole)?
+    if got != offer.file_sha256.view_of()[0..32] {
+        send_result(mut s, STATUS_HASH_MISMATCH, 0)?
+        fail TransferError.Mismatch
+    }
+    std.sys.Fs.rename(part_path, final_path)?
+    send_result(mut s, STATUS_OK, offer.size)?
+    SessionOutcome { name: name, size: offer.size, chunk_count: count, chunks_moved: moved, chunks_kept: kept, key: pairing_hex(s)? }
+}
+
+/// Sends a RESULT frame: status byte then the byte count.
+priv fn send_result(mut s: flowdrop.security.TlsSession, status: u8, n: u64) -> () needs { flowdrop.security.TlsSys } fails { flowdrop.security.TlsError, WireError } {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_byte(status)
+    put_u64(mut b, n)
+    write_frame(mut s, KIND_RESULT, b.view_of())?
+}
+
+/// `name` if no file of that name exists in `dir`, else `name (2)`, `name (3)`, ... up to 999.
+priv fn free_name(dir: str, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, TransferError } {
+    if !std.sys.Fs.exists("${dir}/${name}")? {
+        return name.clone()
+    }
+    let n: u64 = 2
+    while n < 1000 {
+        let cand: str = flowdrop.security.suffixed_name(name, n)
+        if !std.sys.Fs.exists("${dir}/${cand}")? {
+            return cand
+        }
+        n = n + 1
+    }
+    fail TransferError.Local
+}

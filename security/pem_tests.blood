@@ -1,0 +1,33 @@
+namespace flowdrop.security
+
+test "pem: fingerprint from the certificate text equals the live fingerprint" {
+    provide { TlsSys, Sha256Sys, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("flowdrop-pem")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let cert: str = std.r#test.TempDir.join(dir, "cert.pem")?
+        let key: str = std.r#test.TempDir.join(dir, "key.pem")?
+        let fp: str = create_identity(cert, key, "laptop")?
+        let text: str = std.sys.Fs.read_text(cert)?
+        assert fingerprint_of_pem(text)? == fp
+    }
+}
+
+test "pem: a text without certificate markers is refused" {
+    provide { Sha256Sys } {
+        let refused: bool = try {
+            let _fp: str = fingerprint_of_pem("hello")?
+            false
+        } catch {
+            PemError.NotCertificate => true,
+            _ => ?,
+        }
+        assert refused
+    }
+}
+
+test "base64: decodes the standard alphabet with padding" {
+    let out: std.Vec<u8> = base64_decode(std.bytes.of_str("aGk=").view_of())?
+    assert out.len() == 2
+    assert out.view_of()[0] == 104u8
+    assert out.view_of()[1] == 105u8
+}

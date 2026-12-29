@@ -169,13 +169,23 @@ pub fn TlsSession.peer_pem(s: TlsSession) -> Option<str> needs { TlsSys } fails 
 /// 32 bytes derived from this TLS session and the label `FLOWDROP-PAIRING-SAS-V1`. Both ends of
 /// one session derive the same bytes; different sessions (a man in the middle) derive different ones.
 pub fn TlsSession.pairing_key(s: TlsSession) -> std.Vec<u8> needs { TlsSys } fails { TlsError } {
-    let out: std.Vec<u8> = std.Vec.filled(32, 0u8)
-    let label: std.Vec<u8> = std.bytes.of_str("FLOWDROP-PAIRING-SAS-V1")
-    let none: std.Vec<u8> = std.Vec.new()
-    if TlsSys.SSL_export_keying_material(s.ssl, mut out, 32, label.view_of(), label.len(), none.view_of(), 0, 0) != 1 {
+    TlsSession.export_key(s, "FLOWDROP-PAIRING-SAS-V1", std.Vec.new())?
+}
+
+/// `n` bytes exported from this TLS session under `label` and `context` (RFC 5705). Both ends get the
+/// same bytes for the same label and context, and no other session gets them.
+pub fn TlsSession.export_key_n(s: TlsSession, label: str, context: [u8], n: u64) -> std.Vec<u8> needs { TlsSys } fails { TlsError } {
+    let out: std.Vec<u8> = std.Vec.filled(n, 0u8)
+    let lab: std.Vec<u8> = std.bytes.of_str(label)
+    if TlsSys.SSL_export_keying_material(s.ssl, mut out, n, lab.view_of(), lab.len(), context, context.len(), 1) != 1 {
         fail TlsError.Export
     }
     out
+}
+
+/// The 32-byte export of `TlsSession.export_key_n`, with the given label and context.
+pub fn TlsSession.export_key(s: TlsSession, label: str, context: std.Vec<u8>) -> std.Vec<u8> needs { TlsSys } fails { TlsError } {
+    TlsSession.export_key_n(s, label, context.view_of(), 32)?
 }
 
 /// Shuts the TLS session down and frees it. The descriptor stays open for the caller.

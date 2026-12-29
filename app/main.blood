@@ -1,0 +1,470 @@
+/// The `flowdrop` command: pairing, serving, sending, and listing trusted devices.
+///
+/// State lives in `$FLOWDROP_HOME` (default `~/.flowdrop`): `config.txt`, the identity
+/// (`identity.pem`, `identity.key`, owner-only), and the trust store (`peers.txt`, `peers/`,
+/// `trusted.pem`). Received files go to the download directory from `config.txt`.
+namespace flowdrop.app
+
+/// Command-level failures that are not already typed by a lower layer. Each is reported to the user
+/// before it is raised, so the top level only sets the exit status.
+@derive(Copy, std.Show, std.Eq)
+pub enum AppError {
+    Usage,
+    Declined,
+    PeerDeclined,
+    IdentityChanged,
+    BadName,
+    NoPeers,
+    NoFile,
+    Malformed,
+}
+
+/// Writes `msg` and a newline to standard output.
+priv fn say(msg: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let line: std.Vec<u8> = std.bytes.of_str("${msg}\n")
+    std.sys.Stdio.write_out(line.view_of())?
+}
+
+/// Writes `msg` with no newline, then reads one answer line.
+priv fn ask(msg: str) -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let prompt: std.Vec<u8> = std.bytes.of_str(msg)
+    std.sys.Stdio.write_out(prompt.view_of())?
+    read_line()?
+}
+
+/// One line from standard input, without its line break. At end of input, the text read so far.
+priv fn read_line() -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let done: bool = false
+    while !done {
+        let n: u64 = std.sys.Stdio.read_in(mut buf)?
+        if n == 0 {
+            done = true
+        } else if buf.len() > 0 && buf.view_of()[buf.len() - 1] == 10u8 {
+            done = true
+        }
+    }
+    let raw: str = buf.to_str()?
+    first_line(raw)?
+}
+
+/// `s` up to its first line break, without the break.
+priv fn first_line(s: str) -> str fails { std.Malformed } {
+    let b: std.Vec<u8> = std.bytes.of_str(s)
+    let end: u64 = 0
+    while end < b.len() && b.view_of()[end] != 10u8 {
+        end = end + 1
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < end {
+        out.push_byte(b.view_of()[i])
+        i = i + 1
+    }
+    strip_break(out.to_str()?)?
+}
+
+/// `s` without a trailing line break or carriage return.
+priv fn strip_break(s: str) -> str fails { std.Malformed } {
+    let b: std.Vec<u8> = std.bytes.of_str(s)
+    let end: u64 = b.len()
+    while end > 0 && (b.view_of()[end - 1] == 10u8 || b.view_of()[end - 1] == 13u8) {
+        end = end - 1
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < end {
+        out.push_byte(b.view_of()[i])
+        i = i + 1
+    }
+    out.to_str()?
+}
+
+/// True for an answer that confirms: `o`, `oui`, `y`, `yes`, in lower or upper case.
+priv fn is_yes(answer: str) -> bool {
+    answer == "o" || answer == "O" || answer == "oui" || answer == "OUI" || answer == "y" || answer == "Y" || answer == "yes" || answer == "YES"
+}
+
+/// The home directory: `$FLOWDROP_HOME`, else `~/.flowdrop`.
+pub fn home_dir() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("FLOWDROP_HOME") {
+        .Some(h) => h,
+        .None => "${user_home()}/.flowdrop",
+    }
+}
+
+/// The user's home directory, from `$HOME`. `.` when it is not set.
+priv fn user_home() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("HOME") {
+        .Some(h) => h,
+        .None => ".",
+    }
+}
+
+/// The identity files under `home`.
+priv fn identity_of(home: str) -> flowdrop.security.Identity {
+    flowdrop.security.Identity { cert_path: "${home}/identity.pem", key_path: "${home}/identity.key" }
+}
+
+/// Creates the home directory, the default configuration, the identity, and the trust bundle when
+/// they are missing. Returns the configuration.
+pub fn setup(home: str) -> flowdrop.config.Config needs { std.sys.Env, std.sys.Fs, flowdrop.security.TlsSys } fails { std.sys.IoError, std.Malformed, flowdrop.config.ConfigError, flowdrop.security.TlsError } {
+    std.sys.Fs.make_dir_all(home)?
+    let cfg_path: str = "${home}/config.txt"
+    if !std.sys.Fs.exists(cfg_path)? {
+        let host: str = std.sys.Env.hostname()?
+        let downloads: str = "${user_home()}/FlowDrop"
+        flowdrop.config.Config.save(flowdrop.config.Config.defaults(host, downloads), cfg_path)?
+    }
+    let id: flowdrop.security.Identity = identity_of(home)
+    if !std.sys.Fs.exists(id.cert_path)? {
+        let cfg: flowdrop.config.Config = flowdrop.config.Config.load(cfg_path)?
+        let _fp: str = flowdrop.security.create_identity(id.cert_path, id.key_path, cfg.device_name)?
+        flowdrop.security.make_private(id.key_path)?
+    }
+    let bundle: str = flowdrop.security.TrustStore.bundle_path(home)
+    if !std.sys.Fs.exists(bundle)? {
+        std.sys.Fs.write(bundle, std.Vec.new())?
+    }
+    flowdrop.config.Config.load(cfg_path)?
+}
+
+/// Serves until the process is stopped. Transfers are accepted only from trusted devices, on the
+/// peer port. The pairing port takes one pairing at a time, each behind a confirmed code.
+pub fn serve(home: str, cfg: flowdrop.config.Config) -> () needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, flowdrop.security.TlsSys, flowdrop.security.Sha256Sys, std.tasks.Tasks } fails { std.sys.IoError } {
+    let id: flowdrop.security.Identity = identity_of(home)
+    std.sys.Fs.make_dir_all(cfg.download_dir)?
+    say("FlowDrop « ${cfg.device_name} » : transferts sur le port ${cfg.peer_port}, appairage sur le port ${flowdrop.core.PAIR_PORT}.")?
+    say("Ctrl+C pour arrêter.")?
+    let peer_l: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.unspecified(cfg.peer_port), std.sys.ListenOptions { backlog: 8 })?
+    scope {
+        let pairing = fork { pairing_task(id, home, cfg.device_name) }
+        peer_loop(move peer_l, id, home, cfg.download_dir, cfg.max_file_bytes)
+        std.tasks.Task.join_ok(move pairing)
+    }
+}
+
+/// Body of the pairing task. Opens the pairing port, then serves pairings. Never fails: a failure is
+/// printed and the task ends, while transfers keep being served.
+priv fn pairing_task(id: flowdrop.security.Identity, home: str, my_name: str) -> () needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, flowdrop.security.TlsSys, flowdrop.security.Sha256Sys } {
+    try {
+        let pair_l: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.unspecified(flowdrop.core.PAIR_PORT), std.sys.ListenOptions { backlog: 4 })?
+        pairing_loop(move pair_l, id, home, my_name)
+    } catch {
+        _ => std.sys.Stdio.eprintln("Appairage : le port ${flowdrop.core.PAIR_PORT} n'est pas disponible."),
+    }
+}
+
+/// Accepts pairing connections forever. A failed attempt is reported by `pair_accept`, then the loop goes on.
+priv fn pairing_loop(move l: std.os.Fd, id: flowdrop.security.Identity, home: str, my_name: str) -> () needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, flowdrop.security.TlsSys, flowdrop.security.Sha256Sys } {
+    let stop: bool = false
+    while !stop {
+        try {
+            pair_accept(l, id, home, my_name)?
+        } catch {
+            _ => std.sys.Stdio.eprintln("Appairage entrant : échec."),
+        }
+    }
+    std.sys.Net.close_quiet(move l)
+}
+
+/// Accepts transfer connections forever. A failed transfer is reported, then the loop goes on.
+priv fn peer_loop(move l: std.os.Fd, id: flowdrop.security.Identity, home: str, dir: str, max_bytes: u64) -> () needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, flowdrop.security.TlsSys, flowdrop.security.Sha256Sys } {
+    let stop: bool = false
+    while !stop {
+        try {
+            receive_accept(l, id, home, dir, max_bytes)?
+        } catch {
+            _ => std.sys.Stdio.eprintln("Transfert entrant : refusé ou interrompu. Un fichier partiel est gardé pour reprise si le transfert a commencé."),
+        }
+    }
+    std.sys.Net.close_quiet(move l)
+}
+
+/// Serves one pairing connection: TLS without certificate check, then the confirmation exchange.
+priv fn pair_accept(l: std.os.Fd, id: flowdrop.security.Identity, home: str, my_name: str) -> () needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, flowdrop.security.TlsSys, flowdrop.security.Sha256Sys } fails { std.sys.IoError, std.Malformed, flowdrop.security.TlsError, flowdrop.security.TrustError, AppError } {
+    let fd: std.os.Fd = std.sys.Net.accept(l)?
+    defer std.sys.Net.close_quiet(move fd)
+    let raw: i32 = fd.borrow().raw_fd()
+    let c: flowdrop.security.TlsContext = flowdrop.security.TlsContext.server(id, flowdrop.security.TrustMode.Pairing, "")?
+    defer flowdrop.security.TlsContext.free_quiet(mut c)
+    let s: flowdrop.security.TlsSession = flowdrop.security.TlsSession.open(mut c, raw)?
+    defer flowdrop.security.TlsSession.free_quiet(mut s)
+    pair_exchange(mut s, home, my_name)?
+}
+
+/// Receives one file from a trusted device. The peer must present a certificate from the trust bundle.
+priv fn receive_accept(l: std.os.Fd, id: flowdrop.security.Identity, home: str, dir: str, max_bytes: u64) -> () needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, flowdrop.security.TlsSys, flowdrop.security.Sha256Sys } fails { std.sys.IoError, std.Malformed, flowdrop.security.TlsError, flowdrop.security.DigestError, flowdrop.transfer.WireError, flowdrop.transfer.TransferError } {
+    let fd: std.os.Fd = std.sys.Net.accept(l)?
+    defer std.sys.Net.close_quiet(move fd)
+    let raw: i32 = fd.borrow().raw_fd()
+    let c: flowdrop.security.TlsContext = flowdrop.security.TlsContext.server(id, flowdrop.security.TrustMode.Paired, flowdrop.security.TrustStore.bundle_path(home))?
+    defer flowdrop.security.TlsContext.free_quiet(mut c)
+    let s: flowdrop.security.TlsSession = flowdrop.security.TlsSession.open(mut c, raw)?
+    defer flowdrop.security.TlsSession.free_quiet(mut s)
+    let out: flowdrop.transfer.SessionOutcome = flowdrop.transfer.receive_file(mut s, dir, max_bytes)?
+    say("Reçu : ${out.name} (${flowdrop.core.human_bytes(out.size)}) dans ${dir}")?
+}
+
+/// Sends one frame of the pairing exchange: verdict byte, name (2-byte length, big endian), then the
+/// device certificate as PEM text (2-byte length, big endian).
+priv fn put_frame(mut s: flowdrop.security.TlsSession, verdict: u8, name: str, pem: str) -> () needs { flowdrop.security.TlsSys } fails { flowdrop.security.TlsError } {
+    let frame: std.bytes.Bytes = std.bytes.Bytes.new()
+    frame.push_byte(verdict)
+    put_block(mut frame, std.bytes.of_str(name))
+    put_block(mut frame, std.bytes.of_str(pem))
+    flowdrop.security.TlsSession.write_all(mut s, frame.view_of())?
+}
+
+/// Appends a 2-byte big-endian length, then the bytes of `block`, to `frame`.
+priv fn put_block(mut frame: std.bytes.Bytes, block: std.Vec<u8>) -> () {
+    let n: u64 = block.len()
+    frame.push_byte((n / 256).to_u8())
+    frame.push_byte((n % 256).to_u8())
+    let i: u64 = 0
+    while i < n {
+        frame.push_byte(block.view_of()[i])
+        i = i + 1
+    }
+}
+
+/// Reads one length-prefixed block. Blocks longer than `max` are refused.
+priv fn get_block(mut s: flowdrop.security.TlsSession, max: u64) -> std.bytes.Bytes needs { flowdrop.security.TlsSys } fails { flowdrop.security.TlsError, AppError } {
+    let head: std.bytes.Bytes = std.bytes.Bytes.new()
+    flowdrop.security.TlsSession.read_exact(mut s, 2, mut head)?
+    let h: [u8] = head.view_of()
+    let n: u64 = h[0].to_u64() * 256 + h[1].to_u64()
+    if n > max {
+        fail AppError.Malformed
+    }
+    let body: std.bytes.Bytes = std.bytes.Bytes.new()
+    flowdrop.security.TlsSession.read_exact(mut s, n, mut body)?
+    body
+}
+
+/// Reads one frame of the pairing exchange: verdict, name, certificate PEM.
+priv fn get_frame(mut s: flowdrop.security.TlsSession) -> (u8, str, str) needs { flowdrop.security.TlsSys } fails { flowdrop.security.TlsError, std.Malformed, AppError } {
+    let v: std.bytes.Bytes = std.bytes.Bytes.new()
+    flowdrop.security.TlsSession.read_exact(mut s, 1, mut v)?
+    let verdict: u8 = v.view_of()[0]
+    let name_bytes: std.bytes.Bytes = get_block(mut s, flowdrop.core.MAX_NAME_BYTES)?
+    let pem_bytes: std.bytes.Bytes = get_block(mut s, 8192)?
+    (verdict, name_bytes.to_str()?, pem_bytes.to_str()?)
+}
+
+/// The pairing exchange over `s`. Both sides show the same code; each confirms; each sends its
+/// verdict, name and certificate. The code matching means the channel is not intercepted, so a
+/// confirmed pairing stores the other device's certificate, pinned by its fingerprint.
+priv fn pair_exchange(mut s: flowdrop.security.TlsSession, home: str, my_name: str) -> () needs { std.sys.Stdio, std.sys.Fs, flowdrop.security.TlsSys, flowdrop.security.Sha256Sys } fails { std.sys.IoError, std.Malformed, flowdrop.security.TlsError, flowdrop.security.TrustError, AppError } {
+    let key: std.Vec<u8> = flowdrop.security.TlsSession.pairing_key(s)?
+    let code: str = flowdrop.security.sas_display(flowdrop.security.sas_code(key.view_of()))
+    say("Code de vérification : ${code}")?
+    say("Vérifiez que le même code s'affiche sur l'autre appareil avant de confirmer.")?
+    let answer: str = ask("Confirmer l'appairage ? [o/N] ")?
+    let mine: u8 = if is_yes(answer) { 111u8 } else { 110u8 }
+    let my_pem: str = std.sys.Fs.read_text(identity_of(home).cert_path)?
+    put_frame(mut s, mine, my_name, my_pem)?
+    let (theirs, their_name, their_pem) = get_frame(mut s)?
+    if mine != 111u8 {
+        say("Appairage annulé.")?
+        fail AppError.Declined
+    }
+    if theirs != 111u8 {
+        say("L'autre appareil a refusé l'appairage.")?
+        fail AppError.PeerDeclined
+    }
+    flowdrop.security.check_peer_name(their_name)?
+    let fp: str = try {
+        flowdrop.security.fingerprint_of_pem(their_pem)?
+    } catch {
+        _ => {
+            say("Certificat reçu invalide. Appairage annulé.")?
+            fail AppError.Malformed
+        },
+    }
+    if known_under_other_fingerprint(home, their_name, fp)? {
+        say("ATTENTION : l'identité de « ${their_name} » a changé. Appairage bloqué.")?
+        fail AppError.IdentityChanged
+    }
+    if !flowdrop.security.TrustStore.contains(home, fp)? {
+        flowdrop.security.TrustStore.add(home, their_name, fp, their_pem)?
+    }
+    say("Appairé avec « ${their_name} ».")?
+}
+
+/// True when a trusted device is already stored under `name` with a different fingerprint.
+priv fn known_under_other_fingerprint(home: str, name: str, fp: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, flowdrop.security.TrustError } {
+    let peers: std.Vec<flowdrop.security.Peer> = flowdrop.security.TrustStore.list(home)?
+    let hit: bool = false
+    for p in peers {
+        if p.name == name && p.fingerprint != fp {
+            hit = true
+        }
+    }
+    hit
+}
+
+/// Pairs with the device at `host` (an IP address), on the pairing port.
+pub fn pair_with(host: str, home: str, my_name: str) -> () needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, flowdrop.security.TlsSys, flowdrop.security.Sha256Sys } fails { std.sys.IoError, std.Malformed, flowdrop.security.TlsError, flowdrop.security.TrustError, AppError } {
+    let fd: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.parse_ip(host, flowdrop.core.PAIR_PORT)?, .None)?
+    defer std.sys.Net.close_quiet(move fd)
+    let raw: i32 = fd.borrow().raw_fd()
+    let c: flowdrop.security.TlsContext = flowdrop.security.TlsContext.client(flowdrop.security.Identity { cert_path: "${home}/identity.pem", key_path: "${home}/identity.key" }, flowdrop.security.TrustMode.Pairing, "")?
+    defer flowdrop.security.TlsContext.free_quiet(mut c)
+    let s: flowdrop.security.TlsSession = flowdrop.security.TlsSession.open(mut c, raw)?
+    defer flowdrop.security.TlsSession.free_quiet(mut s)
+    pair_exchange(mut s, home, my_name)?
+}
+
+/// Sends the file at `path` to the paired device at `host`, on the peer port.
+pub fn send_to(host: str, port: u16, path: str, home: str) -> () needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, flowdrop.security.TlsSys, flowdrop.security.Sha256Sys } fails { std.sys.IoError, std.Malformed, flowdrop.security.TlsError, flowdrop.security.DigestError, flowdrop.transfer.WireError, flowdrop.transfer.TransferError, AppError, flowdrop.security.TrustError } {
+    let peers: std.Vec<flowdrop.security.Peer> = flowdrop.security.TrustStore.list(home)?
+    if peers.len() == 0 {
+        say("Aucun appareil appairé. Lancez « flowdrop pair <adresse> » d'abord.")?
+        fail AppError.NoPeers
+    }
+    if !std.sys.Fs.exists(path)? {
+        say("Fichier introuvable : ${path}")?
+        fail AppError.NoFile
+    }
+    let name: str = basename(path)?
+    let fd: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.parse_ip(host, port)?, .None)?
+    defer std.sys.Net.close_quiet(move fd)
+    let raw: i32 = fd.borrow().raw_fd()
+    let c: flowdrop.security.TlsContext = flowdrop.security.TlsContext.client(flowdrop.security.Identity { cert_path: "${home}/identity.pem", key_path: "${home}/identity.key" }, flowdrop.security.TrustMode.Paired, flowdrop.security.TrustStore.bundle_path(home))?
+    defer flowdrop.security.TlsContext.free_quiet(mut c)
+    let s: flowdrop.security.TlsSession = flowdrop.security.TlsSession.open(mut c, raw)?
+    defer flowdrop.security.TlsSession.free_quiet(mut s)
+    let out: flowdrop.transfer.SessionOutcome = flowdrop.transfer.send_file(mut s, path, name)?
+    say("Envoyé : ${out.name} (${flowdrop.core.human_bytes(out.size)})")?
+}
+
+/// The last path segment of `path`.
+pub fn basename(path: str) -> str fails { std.Malformed } {
+    let b: std.Vec<u8> = std.bytes.of_str(path)
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        if b.view_of()[i] == 47u8 {
+            start = i + 1
+        }
+        i = i + 1
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let j: u64 = start
+    while j < b.len() {
+        out.push_byte(b.view_of()[j])
+        j = j + 1
+    }
+    out.to_str()?
+}
+
+/// Lists the trusted devices.
+pub fn list_peers(home: str) -> () needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, flowdrop.security.TrustError } {
+    let peers: std.Vec<flowdrop.security.Peer> = flowdrop.security.TrustStore.list(home)?
+    if peers.len() == 0 {
+        say("Aucun appareil appairé.")?
+    }
+    for p in peers {
+        say("${p.name}  ${p.fingerprint}")?
+    }
+}
+
+/// Removes every trusted device stored under `name`. The next transfer from it is refused.
+pub fn forget_peer(name: str, home: str) -> () needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, flowdrop.security.TrustError } {
+    let peers: std.Vec<flowdrop.security.Peer> = flowdrop.security.TrustStore.list(home)?
+    let found: bool = false
+    for p in peers {
+        if p.name == name {
+            flowdrop.security.TrustStore.remove(home, p.fingerprint)?
+            found = true
+        }
+    }
+    if found {
+        say("Appareil « ${name} » oublié. Il ne peut plus envoyer de fichiers.")?
+    } else {
+        say("Aucun appareil appairé nommé « ${name} ».")?
+    }
+}
+
+/// Usage text, in French.
+pub fn usage() -> str {
+    "Usage : flowdrop <commande>\n\n  serve                  reçoit les fichiers des appareils appairés\n  pair <adresse>         appaire avec l'appareil à cette adresse (code à confirmer des deux côtés)\n  send <adresse> <fich>  envoie un fichier à un appareil appairé\n  peers                  liste les appareils appairés\n  forget <nom>           oublie un appareil appairé (il ne peut plus envoyer de fichiers)\n  init                   crée la configuration et l'identité\n  version                affiche la version\n  help                   affiche cette aide\n\nVariable FLOWDROP_HOME : dossier de données (par défaut ~/.flowdrop)."
+}
+
+/// Command-line arguments, without the program name.
+priv fn argv() -> std.Vec<str> needs { std.sys.Env } {
+    let out: std.Vec<str> = std.Vec.new()
+    let i: u64 = 0
+    let more: bool = true
+    while more {
+        match std.sys.Env.arg(i) {
+            .Some(a) => {
+                out.push(a)
+                i = i + 1
+            }
+            .None => {
+                more = false
+            }
+        }
+    }
+    out
+}
+
+/// Runs one command. Failures are reported where they happen, then raised.
+priv fn run(args: std.Vec<str>) -> () needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net, flowdrop.security.TlsSys, flowdrop.security.Sha256Sys, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, flowdrop.config.ConfigError, flowdrop.security.TlsError, flowdrop.security.DigestError, flowdrop.security.TrustError, flowdrop.transfer.WireError, flowdrop.transfer.TransferError, AppError } {
+    let cmd: str = if args.len() > 0 { args[0] } else { "help" }
+    let home: str = home_dir()
+    if cmd == "help" || cmd == "-h" || cmd == "--help" {
+        say(usage())?
+        return
+    }
+    if cmd == "version" || cmd == "--version" {
+        say("FlowDrop ${flowdrop.version()}")?
+        return
+    }
+    let cfg: flowdrop.config.Config = setup(home)?
+    if cmd == "init" {
+        say("Configuration prête dans ${home} (appareil : ${cfg.device_name}).")?
+    } else if cmd == "serve" {
+        serve(home, cfg)?
+    } else if cmd == "pair" {
+        if args.len() < 2 {
+            say(usage())?
+            fail AppError.Usage
+        }
+        pair_with(args[1], home, cfg.device_name)?
+    } else if cmd == "send" {
+        if args.len() < 3 {
+            say(usage())?
+            fail AppError.Usage
+        }
+        send_to(args[1], cfg.peer_port, args[2], home)?
+    } else if cmd == "peers" {
+        list_peers(home)?
+    } else if cmd == "forget" {
+        if args.len() < 2 {
+            say(usage())?
+            fail AppError.Usage
+        }
+        forget_peer(args[1], home)?
+    } else {
+        say(usage())?
+        fail AppError.Usage
+    }
+}
+
+/// Entry point: runs the command with the platform services, and sets the exit status.
+pub fn main() -> () {
+    provide { std.sys.SystemStdio, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Net.Live, std.sys.SystemProcess, flowdrop.security.TlsSys, flowdrop.security.Sha256Sys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let args: std.Vec<str> = argv()
+        try {
+            run(args)?
+        } catch {
+            _ => {
+                std.sys.Stdio.eprintln("flowdrop : la commande a échoué (voir les messages ci-dessus).")
+                std.sys.Process.exit(1)
+            },
+        }
+    }
+}

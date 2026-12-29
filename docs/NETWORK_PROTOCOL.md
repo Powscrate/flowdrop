@@ -1,44 +1,53 @@
-# Protocole réseau — conception
+# Protocole réseau
 
-**Statut : conception, non implémentée.** Ce document fixe les décisions qui guident la Phase 3.
-Il sera mis à jour quand le code existera. Les constantes citées sont dans `flowdrop.core.limits`.
+**Statut : implémenté en version 0.1.0 (CLI), sauf la découverte et l'interface locale.** Le
+protocole de transfert (trames, reprise) est décrit plus bas. Les constantes sont dans
+`flowdrop.core.limits`.
 
 ## Découverte
 
-- Annonce UDP en multicast `239.255.77.68`, port `53318`.
-- L'annonce contient un identifiant d'appareil, un nom affiché, le port TCP du pair, et une
-  version de protocole.
-- Une annonce n'est **pas** une preuve d'identité. Elle sert uniquement à afficher l'appareil.
-- Un appareil découvert n'est jamais approuvé automatiquement.
+**Non implémentée en 0.1.0.** Prévu : annonce UDP en multicast `239.255.77.68`, port `53318`. Une
+annonce ne sera jamais une preuve d'identité, et un appareil découvert ne sera jamais approuvé
+automatiquement. En 0.1.0, l'utilisateur saisit l'adresse IP de l'autre appareil.
 
 ## Transport
 
-- TCP, port de pair `53317`.
-- TLS 1.2 ou plus récent. Le choix de la bibliothèque TLS dépend de la décision SHA-256 et TLS
-  (voir docs/SECURITY.md).
-- Épinglage de l'empreinte SHA-256 du certificat du pair, après appairage.
+- Transferts : TCP, port `53317`. Appairage : TCP, port `53316`.
+- TLS 1.2 ou plus récent, via OpenSSL 3 (`security.tls`, `security.tls_session`).
+- Les transferts n'ont lieu qu'en mode `Paired` : chaque côté exige le certificat du pair dans le
+  paquet de confiance (`trusted.pem`). Pas de confiance automatique.
 
-## Appairage
+## Appairage (implémenté)
 
-1. Les deux appareils affichent un code SAS à 6 chiffres, calculé sur les deux empreintes et les
-   deux nonces (contexte `FLOWDROP-SAS-V1`).
-2. L'utilisateur confirme que les codes sont identiques sur les deux écrans.
-3. Le pair est enregistré avec son empreinte. Un changement d'empreinte bloque la connexion.
+1. Une connexion TLS est ouverte sur le port `53316` sans vérification de certificat. Les deux côtés
+   dérivent du même secret de session, par export TLS (label `FLOWDROP-PAIRING-SAS-V1`), et
+   calculent le même code à 6 chiffres (`security.pairing`). Un intermédiaire obtient deux sessions
+   distinctes, donc deux codes distincts.
+2. Chaque utilisateur compare le code et confirme (`o`) ou refuse.
+3. Chaque côté envoie une trame : verdict (`o` ou `n`), nom de l'appareil, certificat au format PEM.
+   La confirmation des deux côtés est nécessaire.
+4. Le certificat reçu est épinglé par son empreinte SHA-256 (sur le DER) et ajouté au magasin
+   (`security.trust`). Le paquet de confiance est reconstruit.
+5. Si un nom déjà connu revient avec une autre empreinte, l'appairage est bloqué (« identité
+   changée »). Il faut oublier l'appareil d'abord (`flowdrop forget`).
 
-## Authentification par connexion
+Format de la trame d'appairage : verdict `u8`, puis nom (`longueur u16` big-endian, octets), puis
+certificat PEM (`longueur u16`, octets). Le nom est limité à `MAX_NAME_BYTES`, le PEM à 8 Kio.
 
-- Le serveur envoie un nonce aléatoire de 32 octets.
-- Le client prouve la possession de sa clé par une signature ECDSA-SHA256 sur ce nonce, liée aux
-  deux empreintes (contexte `FLOWDROP-AUTH-V1`).
-- Un nonce n'est utilisable qu'une fois.
+## Authentification des transferts
 
-## Messages
+Le TLS mutuel remplace l'authentification par nonce prévue dans la conception initiale : le serveur
+exige un certificat présent dans le paquet de confiance, et le client vérifie celui du serveur. Cette
+conception initiale (nonce ECDSA séparé) n'est pas implémentée, elle était redondante avec le TLS
+mutuel.
 
-- Les messages de contrôle sont du JSON, limités à 8 Mio (`MAX_JSON_BODY`).
-- Les données de fichier sont des trames de morceaux, limitées à 16 Mio (`MAX_CHUNK_BYTES`).
-- Les chemins distants respectent `security.paths` : au plus 32 segments, 1024 octets, aucun
-  segment `..`, noms sûrs.
-- Une demande contient au plus 10 000 éléments (`MAX_ITEMS`).
+## Messages de contrôle
+
+Les messages de contrôle des transferts sont binaires (voir « Transfert »). Les messages en JSON
+sont prévus pour une version ultérieure ; leur taille est limitée à 8 Mio (`MAX_JSON_BODY`).
+Les données de fichier sont des trames de morceaux, limitées à 16 Mio (`MAX_CHUNK_BYTES`).
+Les chemins distants respectent `security.paths` : au plus 32 segments, 1024 octets, aucun
+segment `..`, noms sûrs.
 
 ## Reprise
 
@@ -51,7 +60,7 @@ Il sera mis à jour quand le code existera. Les constantes citées sont dans `fl
 - Reprise : à l'offre, le récepteur relit le `.part`, hache chaque morceau et annonce ceux qui sont
   déjà corrects. L'émetteur n'envoie que les autres (`transfer.engine`).
 
-## Transfert (format des trames, Phase 3)
+## Transfert (format des trames)
 
 Ce format est binaire. Il ne suit pas la règle « contrôle en JSON » : c'est un choix de la
 Phase 3, à réviser si les messages de contrôle deviennent JSON.
@@ -77,13 +86,14 @@ morceau reçu : index dans les bornes, longueur exacte, empreinte égale à cell
 empreinte du fichier entier avant le renommage.
 
 Non fait : plusieurs flux parallèles (`parallel_streams` de la configuration n'est pas utilisé),
-accusés par morceau, progression et ETA côté transfert (les fonctions `core.progress` existent).
+accusés par morceau, progression et ETA affichés à l'écran (les fonctions `core.progress` existent).
 
 ## Interface locale
 
-- Le serveur de l'interface écoute sur `127.0.0.1:53380` uniquement.
-- Aucune route ne doit être accessible depuis une autre machine.
+**Non implémentée en 0.1.0.** La CLI remplace l'interface. Prévu : serveur sur `127.0.0.1:53380`
+uniquement, sans route accessible depuis une autre machine.
 
 ## Temporisations
 
-- Un code d'appairage expire après 300 secondes (`PAIR_TTL_SECS`).
+- Un code d'appairage expire après 300 secondes (`PAIR_TTL_SECS`). En 0.1.0, la connexion d'appairage
+  attend la réponse de l'utilisateur sans délai maximum : c'est à compléter.

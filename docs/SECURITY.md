@@ -63,6 +63,25 @@ Décision (validée par délégation du propriétaire du projet) : **SHA-256 via
 - Protection contre un appareil déjà appairé qui devient malveillant.
 - Sécurité d'un système d'exploitation compromis.
 
+## Version 0.1.0 : contrôles en place
+
+- Clé privée et configuration : droits `0600` (propriétaire seulement), posés après création.
+- Appairage : code SAS dérivé de la session TLS. Confirmation des deux côtés. Certificat épinglé par
+  son empreinte. Une identité qui change pour un nom connu bloque l'appairage.
+- Transferts : TLS mode `Paired`, certificat client exigé, paquet de confiance reconstruit à chaque
+  changement. Un appareil non appairé est refusé avant toute écriture.
+- Réception : nom sûr, taille limitée (`max_file_bytes`), `.part` ouvert sans suivre les liens
+  symboliques, aucune écriture hors du dossier de réception, empreinte par morceau et du fichier.
+- Binaire de release : aucun chemin de recherche de bibliothèques (`RUNPATH`) ; `scripts/package.sh`
+  refuse de paqueter un binaire qui en contient un. Une bibliothèque plantée dans `/tmp` ne peut donc
+  pas être chargée.
+- Journaux : pas de code d'appairage, pas de clé, pas de contenu de fichier.
+
+Conséquences à connaître : pendant `flowdrop serve`, le port d'appairage accepte des connexions de
+tout le réseau local. Un tiers peut déclencher une demande de confirmation, mais ne peut pas
+appairer sans que le code soit identique et confirmé des deux côtés. Le délai de 300 secondes
+(`PAIR_TTL_SECS`) n'est pas encore appliqué.
+
 ## Limites connues
 
 - Blood est pré-alpha, sans compatibilité ascendante avant 1.0. Le compilateur utilisé est la
@@ -70,3 +89,6 @@ Décision (validée par délégation du propriétaire du projet) : **SHA-256 via
 - L'analyse d'ownership de Blood a des lacunes connues (`.github/SECURITY.md` du dépôt Blood).
 - Les tests de Phase 2 valident la logique pure et les écritures dans un dossier temporaire. Ils ne
   valident pas le comportement réseau.
+- Le réseau est testé en boucle locale (127.0.0.1) et par `scripts/smoke.sh`. Aucun test sur deux
+  machines réelles, ni sur Linux Mint.
+- Le protocole d'appairage et de transfert n'a pas fait l'objet d'un audit externe.

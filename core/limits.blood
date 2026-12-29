@@ -23,6 +23,9 @@ pub const MAX_REMOTE_PATH_BYTES: u64 = 1024;
 pub const MAX_NAME_BYTES: u64 = 200;
 /// Default TCP port for peer-to-peer transfer.
 pub const PEER_PORT: u16 = 53317;
+
+/// Pairing port: TLS without certificate check, used once per device pair, behind a 6-digit code.
+pub const PAIR_PORT: u16 = 53316;
 /// Default UDP port for LAN discovery.
 pub const DISCOVERY_PORT: u16 = 53318;
 /// Local UI port, bound to loopback only.

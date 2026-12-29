@@ -1,0 +1,23 @@
+/// Owner-only file permissions for secrets (the TLS private key and the trust store).
+namespace flowdrop.security
+
+/// Permission bits 0600: owner read and write, nothing for group or others.
+pub const PRIVATE_MODE: u32 = 384u32
+
+/// Sets the open descriptor `fd` to owner-only permissions. Fails `std.sys.IoError`.
+pub fn make_private_fd(fd: std.os.Fd) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.set_file_mode(fd, PRIVATE_MODE)?
+}
+
+/// Sets owner-only permissions on the file at `path`. The file must exist.
+pub fn make_private(path: str) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+    let r: Result<(), std.sys.IoError> = try {
+        make_private_fd(fd)?
+        .Ok(())
+    } catch {
+        e => .Err(e),
+    }
+    std.sys.Fs.close_quiet(move fd)
+    r?
+}

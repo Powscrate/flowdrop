@@ -1,0 +1,120 @@
+/// Reads the fingerprint of a PEM certificate from its text. Used for the certificate a peer sends
+/// during pairing, after the confirmation code matched. The fingerprint is the SHA-256 of the DER
+/// certificate, the same value `fingerprint_of_cert` gives for the live certificate.
+namespace flowdrop.security
+
+/// Why a PEM text was refused.
+@derive(Copy, std.Show, std.Eq)
+pub enum PemError {
+    NotCertificate,
+    BadBase64,
+}
+
+/// Lower-case hex SHA-256 fingerprint of the single certificate in `pem`. Fails `PemError` when
+/// the text is not one `BEGIN CERTIFICATE` block with valid base64.
+pub fn fingerprint_of_pem(pem: str) -> str needs { Sha256Sys } fails { PemError, DigestError, std.Malformed } {
+    let der: std.Vec<u8> = der_of_pem(pem)?
+    let digest: [u8; 32] = sha256(der.view_of())?
+    hex_of(digest)?
+}
+
+/// The bytes between the certificate markers, decoded from base64.
+pub fn der_of_pem(pem: str) -> std.Vec<u8> fails { PemError, std.Malformed } {
+    let text: std.Vec<u8> = std.bytes.of_str(pem)
+    let body: std.bytes.Bytes = std.bytes.Bytes.new()
+    let line: std.bytes.Bytes = std.bytes.Bytes.new()
+    let inside: bool = false
+    let seen_begin: bool = false
+    let seen_end: bool = false
+    let i: u64 = 0
+    while i <= text.len() {
+        let at_end: bool = i == text.len()
+        if at_end || text.view_of()[i] == 10u8 {
+            let l: str = line.to_str()?
+            if l == "-----BEGIN CERTIFICATE-----" {
+                if seen_begin {
+                    fail PemError.NotCertificate
+                }
+                seen_begin = true
+                inside = true
+            } else if l == "-----END CERTIFICATE-----" {
+                inside = false
+                seen_end = true
+            } else if inside && l.len() > 0 {
+                let lb: std.Vec<u8> = std.bytes.of_str(l)
+                let k: u64 = 0
+                while k < lb.len() {
+                    let c: u8 = lb.view_of()[k]
+                    if c != 13u8 && c != 32u8 {
+                        body.push_byte(c)
+                    }
+                    k = k + 1
+                }
+            }
+            line = std.bytes.Bytes.new()
+        } else {
+            line.push_byte(text.view_of()[i])
+        }
+        i = i + 1
+    }
+    if !seen_begin || !seen_end {
+        fail PemError.NotCertificate
+    }
+    base64_decode(body.view_of())?
+}
+
+/// Standard base64 (RFC 4648) with `=` padding. Fails `PemError.BadBase64` on any other character.
+pub fn base64_decode(text: [u8]) -> std.Vec<u8> fails { PemError } {
+    let out: std.Vec<u8> = std.Vec.new()
+    let acc: u64 = 0
+    let bits: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let c: u8 = text[i]
+        if c == 61u8 {
+            i = text.len()
+        } else {
+            let v: u64 = base64_value(c)?
+            acc = (acc * 64 + v) % 16777216
+            bits = bits + 6
+            if bits >= 8 {
+                bits = bits - 8
+                out.push(((acc / pow2(bits)) % 256).to_u8())
+                acc = acc % pow2(bits)
+            }
+            i = i + 1
+        }
+    }
+    if text.len() == 0 {
+        fail PemError.BadBase64
+    }
+    out
+}
+
+/// Value of one base64 alphabet character.
+priv fn base64_value(c: u8) -> u64 fails { PemError } {
+    if c >= 65u8 && c <= 90u8 {
+        (c - 65u8).to_u64()
+    } else if c >= 97u8 && c <= 122u8 {
+        (c - 97u8).to_u64() + 26
+    } else if c >= 48u8 && c <= 57u8 {
+        (c - 48u8).to_u64() + 52
+    } else if c == 43u8 {
+        62
+    } else if c == 47u8 {
+        63
+    } else {
+        fail PemError.BadBase64
+    }
+}
+
+/// 2 to the power `n`, for `n` below 24.
+priv fn pow2(n: u64) -> u64 {
+    let r: u64 = 1
+    let k: u64 = 0
+    while k < n {
+        r = r * 2
+        k = k + 1
+    }
+    r
+}

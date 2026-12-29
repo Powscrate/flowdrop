@@ -10,12 +10,12 @@ namespace flowdrop.transfer
 /// Outcome of one side of a transfer. `key` is the hex of the session's pairing key, so the two
 /// sides can compare their SAS codes.
 pub struct SessionOutcome {
-    name: str,
-    size: u64,
-    chunk_count: u64,
-    chunks_moved: u64,
-    chunks_kept: u64,
-    key: str,
+    pub name: str,
+    pub size: u64,
+    pub chunk_count: u64,
+    pub chunks_moved: u64,
+    pub chunks_kept: u64,
+    pub key: str,
 }
 
 /// Chunk size for a file of `size` bytes: the default, raised so the file fits in

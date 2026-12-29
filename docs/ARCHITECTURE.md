@@ -13,11 +13,23 @@ dossier correspond à un espace de noms (`flowdrop.<dossier>`).
 | Logging | `flowdrop.logging` | `log` | fait, testé |
 | Network Engine | `flowdrop.net` | — | Phase 3 |
 | Device Discovery | `flowdrop.discovery` | — | Phase 3 |
-| Transfer Engine | `flowdrop.transfer` | `wire`, `engine` | Phase 3 en cours : moteur testé en boucle locale TCP+TLS ; parallélisme et progression à faire |
+| Transfer Engine | `flowdrop.transfer` | `wire`, `engine` | fait, testé en boucle locale TCP+TLS ; parallélisme et progression à faire |
+| Application (CLI) | `flowdrop.app` | `main` | fait (0.1.0) : `init`, `serve`, `pair`, `send`, `peers`, `forget`, `version` |
 | Update System | `flowdrop.update` | — | Phase 6 |
 | Desktop UI | `flowdrop.ui` | — | Phase 4 |
 
 Les modules « à faire » n'existent pas dans le dépôt. Ils ne sont pas stubés.
+
+Point d'entrée : `package.blood` déclare `entry: "flowdrop.app.main"`. Le module `flowdrop.app` lit les
+arguments, ouvre les services de la plateforme (`provide`), et appelle le moteur.
+
+### Règle de lint : `unwired_export`
+
+`blood-lint.json` désactive `unwired_export`. Les fonctions de `core.progress` (ETA, pourcentage),
+`logging` (filtre, format), `security.paths.join_under`, `security.digest.sha256_file`,
+`security.names.NameError.message` et `core.chunks.chunk_at` sont testées et prévues pour
+l'interface graphique et la progression à l'écran. Elles ne sont pas encore appelées par la CLI.
+Le conseil `swappable_str_params` sur `TrustStore.add` est accepté.
 
 ## Règles de dépendances
 
@@ -40,7 +52,7 @@ configuration (`config.store`) a besoin de `std.sys.Fs`.
 | Dépendance | Usage | Plateformes | État |
 |---|---|---|---|
 | OpenSSL `libcrypto` 3 (FFI, `package.blood` → `ffi`) | SHA-256 (`security.digest`) | Linux | fait, testé avec OpenSSL 3.0.20 |
-| OpenSSL `libssl` 3 (FFI) | identité, TLS, code SAS (`security.tls`, `security.tls_session`) | Linux | écrit et compilé ; handshake réel non testé |
+| OpenSSL `libssl` 3 (FFI) | identité, TLS, code SAS (`security.tls`, `security.tls_session`) | Linux | testé : handshake réel en boucle locale (transferts et appairage) |
 
 Le paquet de développement (`libssl-dev` sur Debian/Ubuntu) doit être installé pour lier.
 `pkg/tls` et `std.crypto` de Blood restent exclus pour la sécurité (non audités).

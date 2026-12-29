@@ -1,6 +1,7 @@
 Package {
     name: "flowdrop"
     version: "0.1.0"
+    entry: "flowdrop.app.main"
     ffi: Ffi {
         symbols: [
             "EVP_MD_CTX_new",

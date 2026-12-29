@@ -9,8 +9,8 @@ namespace flowdrop.security
 /// A paired device as stored.
 @derive(std.Show, std.Eq)
 pub struct Peer {
-    fingerprint: str,
-    name: str,
+    pub fingerprint: str,
+    pub name: str,
 }
 
 /// Why a trust-store change was refused.

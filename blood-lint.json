@@ -3,5 +3,8 @@
     "flowdrop.security.Sha256Stream",
     "flowdrop.security.TlsSession",
     "flowdrop.security.TlsContext"
+  ],
+  "allow": [
+    "unwired_export"
   ]
 }

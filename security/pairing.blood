@@ -1,0 +1,19 @@
+/// Pairing code (SAS): six decimal digits both users compare on their screens.
+namespace flowdrop.security
+
+/// Six digits from the first four bytes of `key` (big-endian u32 modulo 1 000 000), zero-padded.
+/// `key` must hold at least 4 bytes; the caller guarantees it.
+pub fn sas_code(key: [u8]) -> str {
+    let v: u64 = (key[0].to_u64() << 24) | (key[1].to_u64() << 16) | (key[2].to_u64() << 8) | key[3].to_u64()
+    let digits: str = "${v % 1000000}"
+    let zeros: str = "000000"
+    "${zeros[0..6 - digits.len()]}${digits}"
+}
+
+/// The code as shown to users: `123 456`.
+pub fn sas_display(code: str) -> str {
+    if code.len() != 6 {
+        return code.clone()
+    }
+    "${code[0..3]} ${code[3..6]}"
+}

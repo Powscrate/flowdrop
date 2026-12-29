@@ -1,0 +1,155 @@
+/// Paired devices, kept on disk under the FlowDrop home directory:
+///   `peers.txt`         one line per device: `<fingerprint> <name>`
+///   `peers/<fp>.pem`    the device's certificate
+///   `trusted.pem`       the bundle of all paired certificates, rebuilt on every change
+/// A device is trusted only after both users confirmed the pairing code. Nothing is trusted
+/// because it was discovered on the network.
+namespace flowdrop.security
+
+/// A paired device as stored.
+@derive(std.Show, std.Eq)
+pub struct Peer {
+    fingerprint: str,
+    name: str,
+}
+
+/// Why a trust-store change was refused.
+@derive(Copy, std.Show, std.Eq)
+pub enum TrustError {
+    BadName,
+    BadFingerprint,
+    Corrupt,
+}
+
+/// Reads all paired devices from `dir/peers.txt`. A missing index means no peers.
+pub fn TrustStore.list(dir: str) -> Vec<Peer> needs { std.sys.Fs } fails { std.sys.IoError, TrustError, std.Malformed } {
+    let out: Vec<Peer> = Vec.new()
+    if !std.sys.Fs.exists("${dir}/peers.txt")? {
+        return out
+    }
+    let text: str = std.sys.Fs.read_text("${dir}/peers.txt")?
+    let lines: Vec<str> = text.lines()
+    let i: u64 = 0
+    while i < lines.len() {
+        let line: str = lines[i]
+        if line.len() > 0 {
+            let sp: u64 = line.find(" ") catch { _ => fail TrustError.Corrupt }
+            out.push(Peer { fingerprint: line[0..sp].clone(), name: line[sp + 1..line.len()].clone() })
+        }
+        i = i + 1
+    }
+    out
+}
+
+/// Adds or replaces the device `fingerprint`, stores its certificate, and rebuilds the bundle.
+pub fn TrustStore.add(dir: str, name: str, fingerprint: str, cert_pem: str) -> () needs { std.sys.Fs } fails { std.sys.IoError, TrustError, std.Malformed } {
+    check_fingerprint(fingerprint)?
+    check_peer_name(name)?
+    std.sys.Fs.make_dir_all("${dir}/peers")?
+    let kept: Vec<Peer> = Vec.new()
+    let all: Vec<Peer> = TrustStore.list(dir)?
+    let i: u64 = 0
+    while i < all.len() {
+        if all[i].fingerprint != fingerprint {
+            kept.push(all[i].clone())
+        }
+        i = i + 1
+    }
+    kept.push(Peer { fingerprint: fingerprint.clone(), name: name.clone() })
+    write_index(dir, kept)?
+    std.sys.Fs.write("${dir}/peers/${fingerprint}.pem", std.bytes.of_str(cert_pem))?
+    rebuild_bundle(dir)?
+}
+
+/// Removes the device `fingerprint` from the index, its certificate, and the bundle.
+pub fn TrustStore.remove(dir: str, fingerprint: str) -> () needs { std.sys.Fs } fails { std.sys.IoError, TrustError, std.Malformed } {
+    check_fingerprint(fingerprint)?
+    let kept: Vec<Peer> = Vec.new()
+    let all: Vec<Peer> = TrustStore.list(dir)?
+    let i: u64 = 0
+    while i < all.len() {
+        if all[i].fingerprint != fingerprint {
+            kept.push(all[i].clone())
+        }
+        i = i + 1
+    }
+    write_index(dir, kept)?
+    if std.sys.Fs.exists("${dir}/peers/${fingerprint}.pem")? {
+        std.sys.Fs.remove("${dir}/peers/${fingerprint}.pem")?
+    }
+    rebuild_bundle(dir)?
+}
+
+/// `true` when `fingerprint` is a paired device.
+pub fn TrustStore.contains(dir: str, fingerprint: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError, TrustError, std.Malformed } {
+    let all: Vec<Peer> = TrustStore.list(dir)?
+    let i: u64 = 0
+    while i < all.len() {
+        if all[i].fingerprint == fingerprint {
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+/// Path of the trust bundle, for `TlsContext`.
+pub fn TrustStore.bundle_path(dir: str) -> str {
+    "${dir}/trusted.pem"
+}
+
+/// Refuses names that could break the index format or the UI.
+pub fn check_peer_name(name: str) -> () fails { TrustError } {
+    if name.len() == 0 || name.len() > 64 {
+        fail TrustError.BadName
+    }
+    let i: u64 = 0
+    while i < name.len() {
+        let b: u8 = name.byte(i)
+        if b < 32 || b == 127 {
+            fail TrustError.BadName
+        }
+        i = i + 1
+    }
+}
+
+/// A fingerprint is exactly 64 lower-case hex characters.
+pub fn check_fingerprint(fp: str) -> () fails { TrustError } {
+    if fp.len() != 64 {
+        fail TrustError.BadFingerprint
+    }
+    let i: u64 = 0
+    while i < 64 {
+        let b: u8 = fp.byte(i)
+        let ok: bool = (b >= 48 && b <= 57) || (b >= 97 && b <= 102)
+        if !ok {
+            fail TrustError.BadFingerprint
+        }
+        i = i + 1
+    }
+}
+
+priv fn write_index(dir: str, peers: Vec<Peer>) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < peers.len() {
+        text.push_str(peers[i].fingerprint)
+        text.push_byte(32)
+        text.push_str(peers[i].name)
+        text.push_byte(10)
+        i = i + 1
+    }
+    std.sys.Fs.write("${dir}/peers.txt", std.bytes.Bytes.into_vec(text))?
+}
+
+priv fn rebuild_bundle(dir: str) -> () needs { std.sys.Fs } fails { std.sys.IoError, TrustError, std.Malformed } {
+    let bundle: std.bytes.Bytes = std.bytes.Bytes.new()
+    let all: Vec<Peer> = TrustStore.list(dir)?
+    let i: u64 = 0
+    while i < all.len() {
+        let pem: std.Vec<u8> = std.sys.Fs.read("${dir}/peers/${all[i].fingerprint}.pem")?
+        bundle.push_bytes(pem.view_of())
+        i = i + 1
+    }
+    std.sys.Fs.write("${dir}/trusted.pem", std.bytes.Bytes.into_vec(bundle))?
+}

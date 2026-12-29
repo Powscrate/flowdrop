@@ -1,0 +1,24 @@
+namespace flowdrop.security
+
+test "sas: six digits, zero-padded" {
+    let k1: std.Vec<u8> = std.Vec.filled(32, 0u8)
+    let i: u64 = 0
+    while i < 32 {
+        k1[i] = i.to_u8()
+        i = i + 1
+    }
+    assert sas_code(k1.view_of()) == "066051"
+    let k2: std.Vec<u8> = std.Vec.filled(4, 255u8)
+    assert sas_code(k2.view_of()) == "967295"
+    let k3: std.Vec<u8> = std.Vec.filled(4, 0u8)
+    k3[0] = 18u8
+    k3[1] = 52u8
+    k3[2] = 86u8
+    k3[3] = 120u8
+    assert sas_code(k3.view_of()) == "419896"
+}
+
+test "sas: display groups digits in threes" {
+    assert sas_display("419896") == "419 896"
+    assert sas_display("12") == "12"
+}

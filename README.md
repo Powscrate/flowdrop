@@ -21,9 +21,12 @@ Rien ici n'est livrable à un utilisateur final.
   docs/GUIDE_INSTALLATION.md, à écrire).
 
 Dépendances natives :
-- OpenSSL `libcrypto` 3, Linux, via FFI pour le hachage SHA-256. Installer `libssl-dev` (Debian/Ubuntu).
-  Sans ce paquet, le lien échoue (« unable to find dynamic system library crypto »).
-  Si seul `libcrypto.so.3` est installé (pas de `-dev`), créer le lien `libcrypto.so` vers lui.
+- OpenSSL `libcrypto` et `libssl` 3, Linux, via FFI (SHA-256, TLS, certificats). Installer `libssl-dev`
+  (Debian/Ubuntu). Sans ce paquet, le lien échoue (« unable to find dynamic system library crypto »).
+  Si seuls `libcrypto.so.3` et `libssl.so.3` sont installés (pas de `-dev`), créer les liens
+  `libcrypto.so` et `libssl.so` vers eux.
+- `scripts/gen_ffi_symbols.py` régénère la liste `ffi.symbols` de `package.blood` à partir des
+  `extern service`. Le lancer après toute nouvelle fonction C.
 
 ## Documentation
 

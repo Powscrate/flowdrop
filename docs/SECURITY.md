@@ -53,8 +53,8 @@ Décision (validée par délégation du propriétaire du projet) : **SHA-256 via
   comparé à `sha256sum` et à Python `hashlib`. Tous ces tests passent en natif.
 - Version testée : OpenSSL 3.0.20 (Debian 12). Une modification du test sur un seul caractère fait
   échouer le test, ce qui prouve qu'il compare réellement.
-- Dépendance native : `libcrypto` au moment du lien. Il faut le paquet de développement
-  (`libssl-dev`), qui fournit le lien `libcrypto.so`. Windows et macOS ne sont pas configurés : le
+- Dépendance native : `libcrypto` et `libssl` au moment du lien. Il faut le paquet de développement
+  (`libssl-dev`), qui fournit les liens `libcrypto.so` et `libssl.so`. Windows et macOS ne sont pas configurés : le
   lien échouera sur ces systèmes tant qu'ils ne seront pas ajoutés et testés.
 
 ## Hors périmètre

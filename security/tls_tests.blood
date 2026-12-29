@@ -1,0 +1,33 @@
+namespace flowdrop.security
+
+test "identity: creates a PEM certificate and key with a 64-hex fingerprint" {
+    provide { TlsSys, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("flowdrop-identity")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let cert: str = std.r#test.TempDir.join(dir, "cert.pem")?
+        let key: str = std.r#test.TempDir.join(dir, "key.pem")?
+        let fp: str = create_identity(cert, key, "laptop")?
+        assert fp.len() == 64
+        let cert_text: str = std.sys.Fs.read_text(cert)?
+        assert cert_text.starts_with("-----BEGIN CERTIFICATE-----")
+        let key_text: str = std.sys.Fs.read_text(key)?
+        assert key_text.starts_with("-----BEGIN PRIVATE KEY-----")
+    }
+}
+
+test "identity: two identities have different fingerprints" {
+    provide { TlsSys, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("flowdrop-identity-two")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let fa: str = create_identity(std.r#test.TempDir.join(dir, "a.pem")?, std.r#test.TempDir.join(dir, "a.key")?, "a")?
+        let fb: str = create_identity(std.r#test.TempDir.join(dir, "b.pem")?, std.r#test.TempDir.join(dir, "b.key")?, "b")?
+        assert fa != fb
+    }
+}
+
+test "hex: lower-case digits" {
+    let bytes: std.Vec<u8> = std.Vec.filled(2, 0u8)
+    bytes[0] = 171u8
+    bytes[1] = 1u8
+    assert hex_of(bytes.view_of())? == "ab01"
+}

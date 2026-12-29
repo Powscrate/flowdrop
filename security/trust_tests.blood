@@ -1,0 +1,64 @@
+namespace flowdrop.security
+
+test "trust: add, list, contains, remove, bundle follows the list" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("flowdrop-trust")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home: str = std.r#test.TempDir.path(dir)
+        let fa: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let fb: str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+        assert TrustStore.list(home)?.len() == 0
+        assert !TrustStore.contains(home, fa)?
+
+        TrustStore.add(home, "Laptop", fa, "PEM-A\n")?
+        TrustStore.add(home, "Desk", fb, "PEM-B\n")?
+        assert TrustStore.contains(home, fa)?
+        assert TrustStore.list(home)?.len() == 2
+
+        let bundle: str = std.sys.Fs.read_text(TrustStore.bundle_path(home))?
+        assert bundle == "PEM-A\nPEM-B\n"
+
+        TrustStore.remove(home, fa)?
+        assert !TrustStore.contains(home, fa)?
+        assert std.sys.Fs.read_text(TrustStore.bundle_path(home))? == "PEM-B\n"
+    }
+}
+
+test "trust: re-adding a device replaces it instead of duplicating" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("flowdrop-trust-dup")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home: str = std.r#test.TempDir.path(dir)
+        let fa: str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        TrustStore.add(home, "Old", fa, "PEM-1\n")?
+        TrustStore.add(home, "New", fa, "PEM-2\n")?
+        let all: Vec<Peer> = TrustStore.list(home)?
+        assert all.len() == 1
+        assert all[0].name == "New"
+    }
+}
+
+test "trust: malformed fingerprints and control-character names are refused" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("flowdrop-trust-bad")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home: str = std.r#test.TempDir.path(dir)
+        assert add_error(home, "x", "short", "PEM\n")? == .Some(TrustError.BadFingerprint)
+        assert add_error(home, "bad\nname", "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "PEM\n")? == .Some(TrustError.BadName)
+        assert add_error(home, "ok", "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "PEM\n")? == .None
+    }
+}
+
+/// The refusal from `TrustStore.add`, or `None` when it succeeded.
+priv fn add_error(dir: str, name: str, fp: str, pem: str) -> Option<TrustError> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    try {
+        TrustStore.add(dir, name, fp, pem)?
+        .None
+    } catch {
+        TrustError.BadName => .Some(TrustError.BadName),
+        TrustError.BadFingerprint => .Some(TrustError.BadFingerprint),
+        TrustError.Corrupt => .Some(TrustError.Corrupt),
+        _ => ?,
+    }
+}

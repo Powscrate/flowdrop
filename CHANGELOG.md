@@ -19,6 +19,14 @@ Format inspiré de Keep a Changelog ; versions SemVer.
   (`Sha256Stream`), hachage de fichier en flux (`sha256_file`). Vérifié par vecteurs NIST, un
   fichier de 3 Mio et `sha256sum`.
 - Licence MIT (`LICENSE`).
+- `security.tls` : identité locale (clé P-256 et certificat auto-signé de 10 ans, empreinte SHA-256),
+  via OpenSSL `libssl` (FFI). Testé : création, PEM, empreintes distinctes.
+- `security.tls_session` : contextes client et serveur, deux modes de confiance (`Pairing`,
+  `Paired`), handshake, lecture et écriture, clé d'export pour le code SAS. **Non testé par un
+  handshake réel** : à couvrir en boucle locale avec le transfert (Phase 3).
+- `security.pairing` : code SAS à 6 chiffres, `sas_code` et `sas_display`.
+- `security.trust` : magasin des appareils appairés (index, certificats, paquet de confiance
+  reconstruit à chaque changement). Aucune confiance automatique.
 - `scripts/check.sh` : porte de qualité (`blood check`, `blood test`, `blood lint`).
 
 ### Non fait

@@ -1,3 +1,7 @@
 {
-  "affine": ["flowdrop.security.Sha256Stream"]
+  "affine": [
+    "flowdrop.security.Sha256Stream",
+    "flowdrop.security.TlsSession",
+    "flowdrop.security.TlsContext"
+  ]
 }

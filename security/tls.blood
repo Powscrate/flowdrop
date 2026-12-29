@@ -1,0 +1,206 @@
+/// TLS 1.2+ through OpenSSL `libssl`/`libcrypto`, linked by FFI. Blood's `pkg/tls` is unaudited
+/// and is not used. This file only declares the C calls and wraps them in typed values.
+///
+/// Linux only for now (see `package.blood`). Handles are C pointers carried as `u64`; they are
+/// never dereferenced in Blood.
+namespace flowdrop.security
+
+/// The OpenSSL calls FlowDrop makes. Provided at the root of a program or test:
+/// `provide { flowdrop.security.TlsSys } { ... }`.
+pub extern service TlsSys {
+    fn TLS_client_method() -> u64 = "TLS_client_method"
+    fn TLS_server_method() -> u64 = "TLS_server_method"
+    fn SSL_CTX_new(method: u64) -> u64 = "SSL_CTX_new"
+    fn SSL_CTX_free(ctx: u64) = "SSL_CTX_free"
+    fn SSL_CTX_set_min_proto_version(ctx: u64, version: i32) -> i32 = "SSL_CTX_set_min_proto_version"
+    fn SSL_CTX_use_certificate_file(ctx: u64, @ptr path: [u8], kind: i32) -> i32 = "SSL_CTX_use_certificate_file"
+    fn SSL_CTX_use_PrivateKey_file(ctx: u64, @ptr path: [u8], kind: i32) -> i32 = "SSL_CTX_use_PrivateKey_file"
+    fn SSL_CTX_check_private_key(ctx: u64) -> i32 = "SSL_CTX_check_private_key"
+    fn SSL_CTX_load_verify_locations(ctx: u64, @ptr path: [u8], dir: u64) -> i32 = "SSL_CTX_load_verify_locations"
+    fn SSL_CTX_set_verify(ctx: u64, mode: i32, callback: u64) = "SSL_CTX_set_verify"
+    fn SSL_new(ctx: u64) -> u64 = "SSL_new"
+    fn SSL_free(ssl: u64) = "SSL_free"
+    fn SSL_set_fd(ssl: u64, fd: i32) -> i32 = "SSL_set_fd"
+    fn SSL_connect(ssl: u64) -> i32 = "SSL_connect"
+    fn SSL_accept(ssl: u64) -> i32 = "SSL_accept"
+    fn SSL_read(ssl: u64, @ptr mut buf: [u8], n: i32) -> i32 = "SSL_read"
+    fn SSL_write(ssl: u64, @ptr buf: [u8], n: i32) -> i32 = "SSL_write"
+    fn SSL_shutdown(ssl: u64) -> i32 = "SSL_shutdown"
+    fn SSL_get1_peer_certificate(ssl: u64) -> u64 = "SSL_get1_peer_certificate"
+    fn SSL_export_keying_material(ssl: u64, @ptr mut out: [u8], olen: u64, @ptr label: [u8], llen: u64, @ptr context: [u8], clen: u64, use_context: i32) -> i32 = "SSL_export_keying_material"
+    fn SSL_get_verify_result(ssl: u64) -> i64 = "SSL_get_verify_result"
+    fn signal(sig: i32, handler: u64) -> u64 = "signal"
+    fn X509_free(cert: u64) = "X509_free"
+    fn X509_digest(cert: u64, md: u64, @ptr mut out: [u8], mut len: u32) -> i32 = "X509_digest"
+    fn X509_new() -> u64 = "X509_new"
+    fn X509_set_version(cert: u64, version: i64) -> i32 = "X509_set_version"
+    fn X509_get_serialNumber(cert: u64) -> u64 = "X509_get_serialNumber"
+    fn ASN1_INTEGER_set(a: u64, value: i64) -> i32 = "ASN1_INTEGER_set"
+    fn X509_getm_notBefore(cert: u64) -> u64 = "X509_getm_notBefore"
+    fn X509_getm_notAfter(cert: u64) -> u64 = "X509_getm_notAfter"
+    fn X509_gmtime_adj(when: u64, offset: i64) -> u64 = "X509_gmtime_adj"
+    fn X509_set_pubkey(cert: u64, key: u64) -> i32 = "X509_set_pubkey"
+    fn X509_get_subject_name(cert: u64) -> u64 = "X509_get_subject_name"
+    fn X509_set_issuer_name(cert: u64, name: u64) -> i32 = "X509_set_issuer_name"
+    fn X509_NAME_add_entry_by_txt(name: u64, @ptr field: [u8], kind: i32, @ptr bytes: [u8], len: i32, loc: i32, set: i32) -> i32 = "X509_NAME_add_entry_by_txt"
+    fn X509_sign(cert: u64, key: u64, md: u64) -> i32 = "X509_sign"
+    fn EVP_sha256() -> u64 = "EVP_sha256"
+    fn EVP_PKEY_CTX_new_id(id: i32, engine: u64) -> u64 = "EVP_PKEY_CTX_new_id"
+    fn EVP_PKEY_CTX_free(ctx: u64) = "EVP_PKEY_CTX_free"
+    fn EVP_PKEY_keygen_init(ctx: u64) -> i32 = "EVP_PKEY_keygen_init"
+    fn EVP_PKEY_CTX_set_ec_paramgen_curve_nid(ctx: u64, nid: i32) -> i32 = "EVP_PKEY_CTX_set_ec_paramgen_curve_nid"
+    fn EVP_PKEY_keygen(ctx: u64, mut key: u64) -> i32 = "EVP_PKEY_keygen"
+    fn EVP_PKEY_free(key: u64) = "EVP_PKEY_free"
+    fn BIO_s_mem() -> u64 = "BIO_s_mem"
+    fn BIO_new(kind: u64) -> u64 = "BIO_new"
+    fn BIO_free(bio: u64) -> i32 = "BIO_free"
+    fn BIO_read(bio: u64, @ptr mut buf: [u8], n: i32) -> i32 = "BIO_read"
+    fn PEM_write_bio_PrivateKey(bio: u64, key: u64, cipher: u64, pass: u64, len: i32, cb: u64, u: u64) -> i32 = "PEM_write_bio_PrivateKey"
+    fn PEM_write_bio_X509(bio: u64, cert: u64) -> i32 = "PEM_write_bio_X509"
+}
+
+/// Why a TLS or certificate operation failed. Carries no key material.
+@derive(Copy, std.Show, std.Eq)
+pub enum TlsError {
+    Context,
+    Certificate,
+    Key,
+    Handshake,
+    Verify,
+    Io,
+    Closed,
+    Export,
+}
+
+/// Node-local identity: PEM certificate and key on disk, plus the certificate fingerprint.
+@derive(std.Show, std.Eq)
+pub struct Identity {
+    cert_path: str,
+    key_path: str,
+}
+
+/// NUL-terminated copy of `s`, for C `const char *` arguments.
+pub fn c_path(s: str) -> std.bytes.Bytes {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_str(s)
+    b.push_byte(0)
+    b
+}
+
+/// Creates a PEM P-256 key and a self-signed certificate valid ten years, written to
+/// `cert_path` and `key_path`. Returns the certificate fingerprint. The caller places both files
+/// in a directory it controls, and should restrict the key file's permissions.
+pub fn create_identity(cert_path: str, key_path: str, common_name: str) -> str needs { TlsSys, std.sys.Fs } fails { TlsError, std.sys.IoError, std.Malformed } {
+    let kctx: u64 = TlsSys.EVP_PKEY_CTX_new_id(408, 0)
+    if kctx == 0 {
+        fail TlsError.Key
+    }
+    defer TlsSys.EVP_PKEY_CTX_free(kctx)
+    if TlsSys.EVP_PKEY_keygen_init(kctx) != 1 || TlsSys.EVP_PKEY_CTX_set_ec_paramgen_curve_nid(kctx, 415) != 1 {
+        fail TlsError.Key
+    }
+    let key: u64 = 0
+    if TlsSys.EVP_PKEY_keygen(kctx, mut key) != 1 || key == 0 {
+        fail TlsError.Key
+    }
+    defer TlsSys.EVP_PKEY_free(key)
+
+    let cert: u64 = TlsSys.X509_new()
+    if cert == 0 {
+        fail TlsError.Certificate
+    }
+    defer TlsSys.X509_free(cert)
+    if TlsSys.X509_set_version(cert, 2) != 1 {
+        fail TlsError.Certificate
+    }
+    if TlsSys.ASN1_INTEGER_set(TlsSys.X509_get_serialNumber(cert), 1) != 1 {
+        fail TlsError.Certificate
+    }
+    let _ = TlsSys.X509_gmtime_adj(TlsSys.X509_getm_notBefore(cert), 0)
+    let _ = TlsSys.X509_gmtime_adj(TlsSys.X509_getm_notAfter(cert), 315360000)
+    if TlsSys.X509_set_pubkey(cert, key) != 1 {
+        fail TlsError.Certificate
+    }
+    let name: u64 = TlsSys.X509_get_subject_name(cert)
+    let field: std.bytes.Bytes = c_path("CN")
+    let cn: std.Vec<u8> = std.bytes.of_str(common_name)
+    if TlsSys.X509_NAME_add_entry_by_txt(name, field.view_of(), 4097, cn.view_of(), cn.len().to_i32(), -1, 0) != 1 {
+        fail TlsError.Certificate
+    }
+    if TlsSys.X509_set_issuer_name(cert, name) != 1 {
+        fail TlsError.Certificate
+    }
+    if TlsSys.X509_sign(cert, key, TlsSys.EVP_sha256()) <= 0 {
+        fail TlsError.Certificate
+    }
+
+    let cert_pem: std.bytes.Bytes = pem_of_cert(cert)?
+    std.sys.Fs.write(cert_path, std.bytes.Bytes.into_vec(cert_pem))?
+    let key_pem: std.bytes.Bytes = pem_of_key(key)?
+    std.sys.Fs.write(key_path, std.bytes.Bytes.into_vec(key_pem))?
+    fingerprint_of_cert(cert)?
+}
+
+/// PEM text of `cert`, read back from a memory BIO.
+pub fn pem_of_cert(cert: u64) -> std.bytes.Bytes needs { TlsSys } fails { TlsError } {
+    let bio: u64 = TlsSys.BIO_new(TlsSys.BIO_s_mem())
+    if bio == 0 {
+        fail TlsError.Certificate
+    }
+    defer TlsSys.BIO_free(bio)
+    if TlsSys.PEM_write_bio_X509(bio, cert) != 1 {
+        fail TlsError.Certificate
+    }
+    bio_drain(bio)
+}
+
+/// PEM text of a private key, read back from a memory BIO. Unencrypted: the file is the secret.
+priv fn pem_of_key(key: u64) -> std.bytes.Bytes needs { TlsSys } fails { TlsError } {
+    let bio: u64 = TlsSys.BIO_new(TlsSys.BIO_s_mem())
+    if bio == 0 {
+        fail TlsError.Key
+    }
+    defer TlsSys.BIO_free(bio)
+    if TlsSys.PEM_write_bio_PrivateKey(bio, key, 0, 0, 0, 0, 0) != 1 {
+        fail TlsError.Key
+    }
+    bio_drain(bio)
+}
+
+/// Reads everything a memory BIO holds, in 4 KiB reads.
+priv fn bio_drain(bio: u64) -> std.bytes.Bytes needs { TlsSys } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let buf: std.Vec<u8> = std.Vec.filled(4096, 0u8)
+    loop {
+        let n: i32 = TlsSys.BIO_read(bio, mut buf, 4096)
+        if n <= 0 {
+            break
+        }
+        out.push_bytes(buf.view_of()[0..n.to_u64()])
+    }
+    out
+}
+
+/// SHA-256 fingerprint of the DER certificate, as 64 lower-case hex characters.
+pub fn fingerprint_of_cert(cert: u64) -> str needs { TlsSys } fails { TlsError, std.Malformed } {
+    let md: std.Vec<u8> = std.Vec.filled(32, 0u8)
+    let len: u32 = 0
+    if TlsSys.X509_digest(cert, TlsSys.EVP_sha256(), mut md, mut len) != 1 || len != 32 {
+        fail TlsError.Certificate
+    }
+    hex_of(md.view_of())?
+}
+
+/// Lower-case hex of `bytes`.
+pub fn hex_of(bytes: [u8]) -> str fails { std.Malformed } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let digits: str = "0123456789abcdef"
+    let i: u64 = 0
+    while i < bytes.len() {
+        let b: u8 = bytes[i]
+        out.push_byte(digits.byte((b / 16).to_u64()))
+        out.push_byte(digits.byte((b % 16).to_u64()))
+        i = i + 1
+    }
+    out.to_str()?
+}

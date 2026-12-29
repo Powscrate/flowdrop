@@ -40,7 +40,7 @@ configuration (`config.store`) a besoin de `std.sys.Fs`.
 | Dépendance | Usage | Plateformes | État |
 |---|---|---|---|
 | OpenSSL `libcrypto` 3 (FFI, `package.blood` → `ffi`) | SHA-256 (`security.digest`) | Linux | fait, testé avec OpenSSL 3.0.20 |
-| OpenSSL `libssl` (TLS) | transport chiffré (Phase 3) | — | à faire |
+| OpenSSL `libssl` 3 (FFI) | identité, TLS, code SAS (`security.tls`, `security.tls_session`) | Linux | écrit et compilé ; handshake réel non testé |
 
 Le paquet de développement (`libssl-dev` sur Debian/Ubuntu) doit être installé pour lier.
 `pkg/tls` et `std.crypto` de Blood restent exclus pour la sécurité (non audités).

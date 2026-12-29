@@ -1,0 +1,187 @@
+/// TLS contexts and sessions over a raw socket descriptor.
+///
+/// Two trust modes, chosen per connection before the handshake:
+/// - `Pairing`: no certificate check. The two sides confirm a short code derived from the TLS
+///   session (`pairing_key`). A man in the middle gets two different sessions, so the codes differ.
+/// - `Paired`: both sides require the peer certificate to be in the trust bundle, which holds only
+///   certificates of paired devices. The bundle is the pin; there is no automatic trust.
+namespace flowdrop.security
+
+/// How a connection checks the peer certificate.
+@derive(Copy, std.Show, std.Eq)
+pub enum TrustMode {
+    Pairing,
+    Paired,
+}
+
+/// A configured `SSL_CTX` for one role and one trust mode. Free with `TlsContext.free_quiet`.
+pub struct TlsContext {
+    priv ctx: u64,
+    priv server: bool,
+}
+
+/// Client role: presents the identity; in `Paired` mode checks the server against the bundle.
+pub fn TlsContext.client(id: Identity, mode: TrustMode, bundle: str) -> TlsContext needs { TlsSys } fails { TlsError } {
+    build(id, mode, bundle, false)?
+}
+
+/// Server role: presents the identity; in `Paired` mode requires a client certificate from the bundle.
+pub fn TlsContext.server(id: Identity, mode: TrustMode, bundle: str) -> TlsContext needs { TlsSys } fails { TlsError } {
+    build(id, mode, bundle, true)?
+}
+
+priv fn build(id: Identity, mode: TrustMode, bundle: str, server: bool) -> TlsContext needs { TlsSys } fails { TlsError } {
+    let method: u64 = if server { TlsSys.TLS_server_method() } else { TlsSys.TLS_client_method() }
+    let ctx: u64 = TlsSys.SSL_CTX_new(method)
+    if ctx == 0 {
+        fail TlsError.Context
+    }
+    let c: TlsContext = TlsContext { ctx: ctx, server: server }
+    errdefer TlsContext.free_quiet(mut c)
+    if TlsSys.SSL_CTX_set_min_proto_version(ctx, 771) != 1 {
+        fail TlsError.Context
+    }
+    let cert: std.bytes.Bytes = c_path(id.cert_path)
+    let key: std.bytes.Bytes = c_path(id.key_path)
+    if TlsSys.SSL_CTX_use_certificate_file(ctx, cert.view_of(), 1) != 1 {
+        fail TlsError.Certificate
+    }
+    if TlsSys.SSL_CTX_use_PrivateKey_file(ctx, key.view_of(), 1) != 1 || TlsSys.SSL_CTX_check_private_key(ctx) != 1 {
+        fail TlsError.Key
+    }
+    match mode {
+        TrustMode.Pairing => {
+            TlsSys.SSL_CTX_set_verify(ctx, 0, 0)
+        },
+        TrustMode.Paired => {
+            let b: std.bytes.Bytes = c_path(bundle)
+            if TlsSys.SSL_CTX_load_verify_locations(ctx, b.view_of(), 0) != 1 {
+                fail TlsError.Context
+            }
+            // Server: peer must present a certificate from the bundle (1 | 2).
+            // Client: check the server certificate against the bundle (1).
+            let flags: i32 = if server { 3 } else { 1 }
+            TlsSys.SSL_CTX_set_verify(ctx, flags, 0)
+        },
+    }
+    c
+}
+
+/// Releases the `SSL_CTX`. Safe to call once; sessions made from it must already be freed.
+pub fn TlsContext.free_quiet(mut c: TlsContext) -> () needs { TlsSys } {
+    if c.ctx != 0 {
+        TlsSys.SSL_CTX_free(c.ctx)
+        c.ctx = 0
+    }
+}
+
+/// An established TLS session over a descriptor the caller owns and closes after `free_quiet`.
+pub struct TlsSession {
+    priv ssl: u64,
+    priv server: bool,
+}
+
+/// Runs the TLS handshake over `fd` (a socket the caller owns). Fails with `Handshake` or `Verify`.
+pub fn TlsSession.open(mut c: TlsContext, fd: i32) -> TlsSession needs { TlsSys } fails { TlsError } {
+    let ssl: u64 = TlsSys.SSL_new(c.ctx)
+    if ssl == 0 {
+        fail TlsError.Context
+    }
+    let s: TlsSession = TlsSession { ssl: ssl, server: c.server }
+    errdefer TlsSession.free_quiet(mut s)
+    if TlsSys.SSL_set_fd(ssl, fd) != 1 {
+        fail TlsError.Io
+    }
+    let rc: i32 = if c.server { TlsSys.SSL_accept(ssl) } else { TlsSys.SSL_connect(ssl) }
+    if rc != 1 {
+        if TlsSys.SSL_get_verify_result(ssl) != 0 {
+            fail TlsError.Verify
+        }
+        fail TlsError.Handshake
+    }
+    s
+}
+
+/// Writes all of `bytes`. Fails with `Io` when the peer is gone.
+pub fn TlsSession.write_all(mut s: TlsSession, bytes: [u8]) -> () needs { TlsSys } fails { TlsError } {
+    let sent: u64 = 0
+    while sent < bytes.len() {
+        let rest: u64 = bytes.len() - sent
+        let take: u64 = if rest > 16384 { 16384 } else { rest }
+        let n: i32 = TlsSys.SSL_write(s.ssl, bytes[sent..sent + take], take.to_i32())
+        if n <= 0 {
+            fail TlsError.Io
+        }
+        sent = sent + n.to_u64()
+    }
+}
+
+/// Appends exactly `n` bytes to `into`. Fails with `Closed` when the peer ends early.
+pub fn TlsSession.read_exact(mut s: TlsSession, n: u64, mut into: std.bytes.Bytes) -> () needs { TlsSys } fails { TlsError } {
+    let tmp: std.Vec<u8> = std.Vec.filled(16384, 0u8)
+    let got: u64 = 0
+    while got < n {
+        let rest: u64 = n - got
+        let take: u64 = if rest > 16384 { 16384 } else { rest }
+        let r: i32 = TlsSys.SSL_read(s.ssl, mut tmp, take.to_i32())
+        if r <= 0 {
+            fail TlsError.Closed
+        }
+        into.push_bytes(tmp.view_of()[0..r.to_u64()])
+        got = got + r.to_u64()
+    }
+}
+
+/// SHA-256 fingerprint of the peer's certificate, or `None` when there is none.
+pub fn TlsSession.peer_fingerprint(s: TlsSession) -> Option<str> needs { TlsSys } fails { TlsError } {
+    let cert: u64 = TlsSys.SSL_get1_peer_certificate(s.ssl)
+    if cert == 0 {
+        return .None
+    }
+    defer TlsSys.X509_free(cert)
+    try {
+        .Some(fingerprint_of_cert(cert)?)
+    } catch {
+        TlsError.Certificate => .None,
+        std.Malformed { .. } => .None,
+        _ => ?,
+    }
+}
+
+/// PEM text of the peer's certificate, or `None` when there is none.
+pub fn TlsSession.peer_pem(s: TlsSession) -> Option<str> needs { TlsSys } fails { TlsError } {
+    let cert: u64 = TlsSys.SSL_get1_peer_certificate(s.ssl)
+    if cert == 0 {
+        return .None
+    }
+    defer TlsSys.X509_free(cert)
+    try {
+        let pem: std.bytes.Bytes = pem_of_cert(cert)?
+        .Some(pem.to_str()?)
+    } catch {
+        TlsError.Certificate => .None,
+        std.Malformed { .. } => .None,
+        _ => ?,
+    }
+}
+
+/// 32 bytes derived from this TLS session and the label `FLOWDROP-PAIRING-SAS-V1`. Both ends of
+/// one session derive the same bytes; different sessions (a man in the middle) derive different ones.
+pub fn TlsSession.pairing_key(s: TlsSession) -> std.Vec<u8> needs { TlsSys } fails { TlsError } {
+    let out: std.Vec<u8> = std.Vec.filled(32, 0u8)
+    let label: std.Vec<u8> = std.bytes.of_str("FLOWDROP-PAIRING-SAS-V1")
+    let none: std.Vec<u8> = std.Vec.new()
+    if TlsSys.SSL_export_keying_material(s.ssl, mut out, 32, label.view_of(), label.len(), none.view_of(), 0, 0) != 1 {
+        fail TlsError.Export
+    }
+    out
+}
+
+/// Shuts the TLS session down and frees it. The descriptor stays open for the caller.
+pub fn TlsSession.free_quiet(mut s: TlsSession) -> () needs { TlsSys } {
+    if s.ssl != 0 {
+        let _ = TlsSys.SSL_shutdown(s.ssl)
+        TlsSys.SSL_free(s.ssl)
+        s.ssl = 0
+    }
+}

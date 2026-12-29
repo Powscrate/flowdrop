@@ -1,0 +1,20 @@
+/// Human-readable sizes for the UI and logs.
+namespace flowdrop.core
+
+/// Formats `n` bytes with a binary unit and one decimal, e.g. `1.5 MiB`.
+pub fn human_bytes(n: u64) -> str {
+    let units: [str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"]
+    let unit: u64 = 0
+    let scale: u64 = 1
+    while unit < 4 && n / scale >= 1024 {
+        scale = scale * 1024
+        unit = unit + 1
+    }
+    if unit == 0 {
+        return "${n} B"
+    }
+    let whole: u64 = n / scale
+    let tenth: u64 = (n % scale) * 10 / scale
+    let u: str = units[unit]
+    "${whole}.${tenth} ${u}"
+}

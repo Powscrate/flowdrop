@@ -1,0 +1,54 @@
+namespace flowdrop.security
+
+/// The refusal reason for `path`, or `None` when it is accepted.
+priv fn path_error(path: str) -> Option<PathError> {
+    try {
+        check_remote_path(path)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+}
+
+test "remote paths: nested relative paths are accepted" {
+    check_remote_path("docs/2026/notes.md")?
+    check_remote_path("single.txt")?
+    assert true
+}
+
+test "remote paths: absolute paths are refused" {
+    assert path_error("/etc/passwd") == .Some(PathError.Absolute)
+    assert path_error("\\windows\\system32") == .Some(PathError.Absolute)
+}
+
+test "remote paths: traversal segments are refused" {
+    assert path_error("../secret") == .Some(PathError.BadSegment { reason: NameError.DotOrDotDot })
+    assert path_error("a/../../b") == .Some(PathError.BadSegment { reason: NameError.DotOrDotDot })
+    assert path_error("a/..") == .Some(PathError.BadSegment { reason: NameError.DotOrDotDot })
+}
+
+test "remote paths: empty segments are refused" {
+    assert path_error("a//b") == .Some(PathError.EmptySegment)
+    assert path_error("a/") == .Some(PathError.EmptySegment)
+    assert path_error("") == .Some(PathError.Empty)
+}
+
+test "remote paths: a Windows drive is refused" {
+    assert path_error("C:/x") == .Some(PathError.BadSegment { reason: NameError.ForbiddenByte })
+}
+
+test "remote paths: depth limit is 32 segments" {
+    let deep: str = "a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a"
+    assert deep.split("/").len() == 32
+    check_remote_path(deep)?
+    assert path_error("${deep}/a") == .Some(PathError.TooDeep)
+}
+
+test "remote paths: byte length limit is 1024" {
+    let seg: str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    assert path_error("${seg}/${seg}/${seg}/${seg}/${seg}/${seg}") == .Some(PathError.TooLong)
+}
+
+test "remote paths: join keeps the chosen root" {
+    assert join_under("/home/user/Downloads", "docs/a.txt")? == "/home/user/Downloads/docs/a.txt"
+}

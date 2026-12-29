@@ -1,0 +1,66 @@
+/// Minimal structured logging. Never pass secrets (pairing codes, keys, file contents) as `msg`.
+namespace flowdrop.logging
+
+/// Severity, lowest first.
+@derive(Copy, std.Show, std.Eq)
+pub enum Level {
+    Debug,
+    Info,
+    Warn,
+    Error,
+}
+
+/// Upper-case label used in log lines.
+pub fn Level.label(l: Level) -> str {
+    match l {
+        Level.Debug => "DEBUG",
+        Level.Info => "INFO",
+        Level.Warn => "WARN",
+        Level.Error => "ERROR",
+    }
+}
+
+/// Parses a configuration value such as `"info"`, case-sensitive and lower-case only.
+pub fn Level.from_name(name: str) -> Option<Level> {
+    if name == "debug" {
+        return .Some(Level.Debug)
+    }
+    if name == "info" {
+        return .Some(Level.Info)
+    }
+    if name == "warn" {
+        return .Some(Level.Warn)
+    }
+    if name == "error" {
+        return .Some(Level.Error)
+    }
+    .None
+}
+
+/// Whether a message at `level` is shown when the minimum level is `min`.
+pub fn enabled(min: Level, level: Level) -> bool {
+    Level.rank(level) >= Level.rank(min)
+}
+
+/// One log line: `[INFO] transfer: 3 files queued`.
+pub fn format_line(level: Level, component: str, msg: str) -> str {
+    let label: str = Level.label(level)
+    "[${label}] ${component}: ${msg}"
+}
+
+/// Writes one line to standard error when `level` passes the `min` filter.
+pub fn emit(min: Level, level: Level, component: str, msg: str) -> () needs { std.sys.Stdio } {
+    if enabled(min, level) {
+        std.sys.Stdio.eprintln(format_line(level, component, msg))
+    }
+}
+
+/// Numeric rank for comparisons, `Debug` = 0 through `Error` = 3.
+fn Level.rank(l: Level) -> u8 {
+    match l {
+        Level.Debug => 0,
+        Level.Info => 1,
+        Level.Warn => 2,
+        Level.Error => 3,
+    }
+}

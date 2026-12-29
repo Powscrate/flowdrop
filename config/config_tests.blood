@@ -1,0 +1,71 @@
+namespace flowdrop.config
+
+test "config: defaults are valid and secure" {
+    let c: Config = Config.defaults("laptop", "/home/user/Downloads")
+    Config.validate(c)?
+    assert !c.auto_accept
+    assert c.peer_port == 53317
+    assert c.chunk_bytes == 1048576
+}
+
+test "config: round trip keeps every field" {
+    let c: Config = Config.defaults("laptop", "/home/user/Downloads")
+    let back: Config = Config.parse(Config.encode(c))?
+    assert back == c
+}
+
+test "config: a bad theme is refused by name" {
+    let c: Config = Config.defaults("laptop", "/tmp/dl")
+    c.theme = "neon"
+    assert config_error(c) == .Some(ConfigError.Invalid { field: "theme" })
+}
+
+test "config: out of range chunk size is refused" {
+    let c: Config = Config.defaults("laptop", "/tmp/dl")
+    c.chunk_bytes = 1
+    assert config_error(c) == .Some(ConfigError.Invalid { field: "chunk_bytes" })
+    c.chunk_bytes = 17 * 1024 * 1024
+    assert config_error(c) == .Some(ConfigError.Invalid { field: "chunk_bytes" })
+}
+
+test "config: zero port and empty download dir are refused" {
+    let c: Config = Config.defaults("laptop", "/tmp/dl")
+    c.peer_port = 0
+    assert config_error(c) == .Some(ConfigError.Invalid { field: "peer_port" })
+    c.peer_port = 53317
+    c.download_dir = ""
+    assert config_error(c) == .Some(ConfigError.Invalid { field: "download_dir" })
+}
+
+test "config: parallel streams are bounded" {
+    let c: Config = Config.defaults("laptop", "/tmp/dl")
+    c.parallel_streams = 0
+    assert config_error(c) == .Some(ConfigError.Invalid { field: "parallel_streams" })
+    c.parallel_streams = 17
+    assert config_error(c) == .Some(ConfigError.Invalid { field: "parallel_streams" })
+}
+
+test "config: broken JSON is malformed" {
+    assert parse_error("{ not json") == .Some(ConfigError.Malformed)
+    assert parse_error("{}") == .Some(ConfigError.Malformed)
+}
+
+/// The validation failure for `c`, or `None` when it is valid.
+priv fn config_error(c: Config) -> Option<ConfigError> {
+    try {
+        Config.validate(c)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+}
+
+/// The parse failure for `text`, or `None` when it parses and validates.
+priv fn parse_error(text: str) -> Option<ConfigError> {
+    try {
+        let _ = Config.parse(text)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+}

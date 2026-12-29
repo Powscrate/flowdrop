@@ -1,0 +1,29 @@
+/// Protocol and resource limits. Mirrors docs/NETWORK_PROTOCOL.md; change both together.
+namespace flowdrop.core
+
+/// Largest JSON control message accepted on the wire.
+pub const MAX_JSON_BODY: u64 = 8 * 1024 * 1024;
+/// Largest chunk a peer may send in one frame.
+pub const MAX_CHUNK_BYTES: u64 = 16 * 1024 * 1024;
+/// Chunk size used when the configuration does not set one.
+pub const DEFAULT_CHUNK_BYTES: u64 = 1024 * 1024;
+/// Smallest chunk size accepted from configuration.
+pub const MIN_CHUNK_BYTES: u64 = 64 * 1024;
+/// Largest single file accepted, hard cap (1 TiB).
+pub const MAX_FILE_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
+/// Largest number of items in one transfer request.
+pub const MAX_ITEMS: u64 = 10000;
+/// Lifetime of a pairing code, in seconds.
+pub const PAIR_TTL_SECS: u64 = 300;
+/// Deepest remote path accepted, in segments.
+pub const MAX_PATH_DEPTH: u64 = 32;
+/// Longest remote path accepted, in bytes.
+pub const MAX_REMOTE_PATH_BYTES: u64 = 1024;
+/// Longest single file name accepted, in bytes.
+pub const MAX_NAME_BYTES: u64 = 200;
+/// Default TCP port for peer-to-peer transfer.
+pub const PEER_PORT: u16 = 53317;
+/// Default UDP port for LAN discovery.
+pub const DISCOVERY_PORT: u16 = 53318;
+/// Local UI port, bound to loopback only.
+pub const UI_PORT: u16 = 53380;

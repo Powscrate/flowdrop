@@ -1,0 +1,15 @@
+namespace flowdrop.core
+
+test "chunk_count edge cases" {
+    assert chunk_count(0, 10) == 0
+    assert chunk_count(10, 0) == 0
+    assert chunk_count(10, 10) == 1
+    assert chunk_count(11, 10) == 2
+}
+
+test "last chunk is short" {
+    let last: Chunk = chunk_at(25, 10, 2).unwrap_or(Chunk { index: 99, offset: 0, len: 0 })
+    assert last == Chunk { index: 2, offset: 20, len: 5 }
+    assert chunk_at(25, 10, 3) == .None
+    assert chunk_at(25, 0, 0) == .None
+}

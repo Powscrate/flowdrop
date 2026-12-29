@@ -1,0 +1,6 @@
+/// FlowDrop: LAN file transfer. Phase 2 (Foundation): pure modules, no network yet.
+namespace flowdrop
+
+pub fn version() -> str {
+    "0.1.0"
+}

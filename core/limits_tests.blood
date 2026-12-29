@@ -1,0 +1,8 @@
+namespace flowdrop.core
+
+test "limits are consistent" {
+    assert MIN_CHUNK_BYTES <= DEFAULT_CHUNK_BYTES
+    assert DEFAULT_CHUNK_BYTES <= MAX_CHUNK_BYTES
+    assert MAX_CHUNK_BYTES <= MAX_JSON_BODY * 2
+    assert MAX_FILE_BYTES == 1099511627776
+}

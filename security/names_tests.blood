@@ -1,0 +1,74 @@
+namespace flowdrop.security
+
+/// The refusal reason for `name`, or `None` when it is accepted.
+priv fn name_error(name: str) -> Option<NameError> {
+    try {
+        check_name(name)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+}
+
+test "names: plain names are accepted" {
+    assert is_safe_name("report.pdf")
+    assert is_safe_name("photo 2026.JPG")
+    assert is_safe_name("archive.tar.gz")
+    assert is_safe_name("résumé.txt")
+    assert is_safe_name(".gitignore")
+}
+
+test "names: traversal and dot names are refused" {
+    assert !is_safe_name("..")
+    assert !is_safe_name(".")
+    assert !is_safe_name("")
+    assert name_error("..") == .Some(NameError.DotOrDotDot)
+    assert name_error("") == .Some(NameError.Empty)
+}
+
+test "names: separators and drive colons are refused" {
+    assert name_error("a/b") == .Some(NameError.ForbiddenByte)
+    assert name_error("a\\b") == .Some(NameError.ForbiddenByte)
+    assert name_error("C:evil") == .Some(NameError.ForbiddenByte)
+    assert name_error("x*y") == .Some(NameError.ForbiddenByte)
+    assert name_error("q?") == .Some(NameError.ForbiddenByte)
+    assert name_error("a|b") == .Some(NameError.ForbiddenByte)
+    assert name_error("tab\there") == .Some(NameError.ForbiddenByte)
+    assert name_error("nul\u{0}byte") == .Some(NameError.ForbiddenByte)
+}
+
+test "names: trailing dot or space and leading space are refused" {
+    assert name_error("name.") == .Some(NameError.TrailingDotOrSpace)
+    assert name_error("name ") == .Some(NameError.TrailingDotOrSpace)
+    assert name_error(" name") == .Some(NameError.LeadingSpace)
+}
+
+test "names: windows device names are refused in any case and with extension" {
+    assert name_error("CON") == .Some(NameError.ReservedName)
+    assert name_error("con.txt") == .Some(NameError.ReservedName)
+    assert name_error("Nul") == .Some(NameError.ReservedName)
+    assert name_error("lpt3.log") == .Some(NameError.ReservedName)
+    assert name_error("COM9") == .Some(NameError.ReservedName)
+    assert is_safe_name("CONSOLE.txt")
+    assert is_safe_name("COM0")
+    assert is_safe_name("COM10")
+}
+
+test "names: length limit is 200 bytes" {
+    let ok: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    assert ok.len() == 200
+    assert is_safe_name(ok)
+    assert name_error("${ok}a") == .Some(NameError.TooLong)
+}
+
+test "names: suffixed names keep the extension" {
+    assert suffixed_name("report.pdf", 2) == "report (2).pdf"
+    assert suffixed_name("archive.tar.gz", 3) == "archive.tar (3).gz"
+    assert suffixed_name("README", 2) == "README (2)"
+    assert suffixed_name(".env", 2) == ".env (2)"
+}
+
+test "names: messages are not empty" {
+    assert NameError.message(NameError.ReservedName) == "name is a reserved device name"
+    assert NameError.message(NameError.Empty).len() > 0
+}

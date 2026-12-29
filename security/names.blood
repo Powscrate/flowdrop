@@ -1,0 +1,143 @@
+/// Safe file-name rules. Every name received from a peer passes through here before it touches disk.
+/// Rejects path separators, control and Windows-forbidden bytes, reserved device names, and
+/// over-long names, on every platform, so a folder synced to Windows or macOS stays valid.
+namespace flowdrop.security
+
+/// Why a file name was refused.
+@derive(Copy, std.Show, std.Eq)
+pub enum NameError {
+    Empty,
+    TooLong,
+    DotOrDotDot,
+    LeadingSpace,
+    TrailingDotOrSpace,
+    ForbiddenByte,
+    ReservedName,
+}
+
+/// Human-readable reason, for logs and UI messages.
+pub fn NameError.message(e: NameError) -> str {
+    match e {
+        NameError.Empty => "name is empty",
+        NameError.TooLong => "name is too long",
+        NameError.DotOrDotDot => "name is . or ..",
+        NameError.LeadingSpace => "name starts with a space",
+        NameError.TrailingDotOrSpace => "name ends with a dot or a space",
+        NameError.ForbiddenByte => "name contains a forbidden character",
+        NameError.ReservedName => "name is a reserved device name",
+    }
+}
+
+/// Fails with the first rule the single file name `name` breaks.
+pub fn check_name(name: str) -> () fails { NameError } {
+    let n: u64 = name.len()
+    if n == 0 {
+        fail NameError.Empty
+    }
+    if n > flowdrop.core.MAX_NAME_BYTES {
+        fail NameError.TooLong
+    }
+    if name == "." || name == ".." {
+        fail NameError.DotOrDotDot
+    }
+    if name.byte(0) == 32 {
+        fail NameError.LeadingSpace
+    }
+    let last: u8 = name.byte(n - 1)
+    if last == 46 || last == 32 {
+        fail NameError.TrailingDotOrSpace
+    }
+    let i: u64 = 0
+    while i < n {
+        if forbidden_byte(name.byte(i)) {
+            fail NameError.ForbiddenByte
+        }
+        i = i + 1
+    }
+    if reserved(name) {
+        fail NameError.ReservedName
+    }
+}
+
+/// `true` when `name` passes every rule in `check_name`.
+pub fn is_safe_name(name: str) -> bool {
+    try {
+        check_name(name)?
+        true
+    } catch {
+        NameError.Empty
+        | NameError.TooLong
+        | NameError.DotOrDotDot
+        | NameError.LeadingSpace
+        | NameError.TrailingDotOrSpace
+        | NameError.ForbiddenByte
+        | NameError.ReservedName => false,
+    }
+}
+
+/// `name` with ` (n)` inserted before its extension: `report.pdf` becomes `report (2).pdf`.
+/// Used when a received file would overwrite an existing one. Callers re-check the result.
+pub fn suffixed_name(name: str, n: u64) -> str {
+    let len: u64 = name.len()
+    let dot: u64 = len
+    let i: u64 = len
+    while i > 0 {
+        if name.byte(i - 1) == 46 && dot == len {
+            dot = i - 1
+        }
+        i = i - 1
+    }
+    if dot == 0 || dot == len {
+        return "${name} (${n})"
+    }
+    let stem: str = name[0..dot]
+    let ext: str = name[dot..len]
+    "${stem} (${n})${ext}"
+}
+
+/// Bytes Windows, macOS and common sync tools refuse in a file name, plus the separators.
+fn forbidden_byte(b: u8) -> bool {
+    b < 32 || b == 127 || b == 47 || b == 92 || b == 58 || b == 42 || b == 63 || b == 34 || b == 60 || b == 62 || b == 124
+}
+
+/// ASCII upper-case of one byte. Non-letters are returned unchanged.
+fn upper(b: u8) -> u8 {
+    if b >= 97 && b <= 122 {
+        return b - 32
+    }
+    b
+}
+
+/// True when the first `stem` bytes of `name` equal `word`, ignoring ASCII case.
+fn stem_is(name: str, stem: u64, word: str) -> bool {
+    if stem != word.len() {
+        return false
+    }
+    let j: u64 = 0
+    while j < stem {
+        if upper(name.byte(j)) != word.byte(j) {
+            return false
+        }
+        j = j + 1
+    }
+    true
+}
+
+/// True when the stem is `prefix` followed by one digit from 1 to 9 (COM1..COM9, LPT1..LPT9).
+fn numbered(name: str, stem: u64, prefix: str) -> bool {
+    if stem != prefix.len() + 1 {
+        return false
+    }
+    let digit: u8 = name.byte(stem - 1)
+    digit >= 49 && digit <= 57 && stem_is(name, stem - 1, prefix)
+}
+
+/// Windows device names, with or without an extension: `CON`, `con.txt`, `LPT1.log`.
+fn reserved(name: str) -> bool {
+    let n: u64 = name.len()
+    let stem: u64 = 0
+    while stem < n && name.byte(stem) != 46 {
+        stem = stem + 1
+    }
+    stem_is(name, stem, "CON") || stem_is(name, stem, "PRN") || stem_is(name, stem, "AUX") || stem_is(name, stem, "NUL") || numbered(name, stem, "COM") || numbered(name, stem, "LPT")
+}

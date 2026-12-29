@@ -1,0 +1,19 @@
+/// Reads and writes the configuration file. The caller creates the parent folder.
+namespace flowdrop.config
+
+/// Loads and validates the configuration at `path`.
+pub fn Config.load(path: str) -> Config needs { std.sys.Fs } fails { std.sys.IoError, ConfigError } {
+    let text: str = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.Malformed { .. } => fail ConfigError.Malformed,
+        _ => ?,
+    }
+    Config.parse(text)?
+}
+
+/// Writes `c` to `path`, replacing the file. Validates first so a bad config is never saved.
+pub fn Config.save(c: Config, path: str) -> () needs { std.sys.Fs } fails { std.sys.IoError, ConfigError } {
+    Config.validate(c)?
+    std.sys.Fs.write(path, std.bytes.of_str(Config.encode(c)))?
+}

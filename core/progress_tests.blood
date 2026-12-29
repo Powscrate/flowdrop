@@ -1,0 +1,15 @@
+namespace flowdrop.core
+
+test "percent is bounded" {
+    assert percent(0, 0) == 100
+    assert percent(0, 10) == 0
+    assert percent(5, 10) == 50
+    assert percent(20, 10) == 100
+}
+
+test "eta rounds up" {
+    assert eta_secs(100, 0) == .None
+    assert eta_secs(100, 10) == .Some(10)
+    assert eta_secs(101, 10) == .Some(11)
+    assert eta_secs(0, 10) == .Some(0)
+}

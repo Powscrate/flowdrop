@@ -1,0 +1,9 @@
+namespace flowdrop.core
+
+test "human_bytes formats units" {
+    assert human_bytes(0) == "0 B"
+    assert human_bytes(1023) == "1023 B"
+    assert human_bytes(1024) == "1.0 KiB"
+    assert human_bytes(1536 * 1024) == "1.5 MiB"
+    assert human_bytes(1024 * 1024 * 1024) == "1.0 GiB"
+}

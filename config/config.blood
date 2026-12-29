@@ -1,0 +1,87 @@
+/// User configuration: defaults, parsing, validation. Pure; file access lives in `config/store.blood`.
+/// Secure defaults: no automatic trust, no automatic accept, no automatic opening of received files.
+namespace flowdrop.config
+
+/// Every setting FlowDrop reads from its configuration file.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Config {
+    device_name: str,
+    download_dir: str,
+    peer_port: u16,
+    discovery_enabled: bool,
+    auto_accept: bool,
+    max_file_bytes: u64,
+    chunk_bytes: u64,
+    parallel_streams: u64,
+    theme: str,
+    animations: bool,
+    global_shortcut: str,
+}
+
+/// Why a configuration was refused.
+@derive(std.Show, std.Eq)
+pub enum ConfigError {
+    Malformed,
+    Invalid { field: str },
+}
+
+/// Defaults for a fresh install. `download_dir` and `device_name` come from the platform.
+pub fn Config.defaults(device_name: str, download_dir: str) -> Config {
+    Config {
+        device_name: device_name.clone(),
+        download_dir: download_dir.clone(),
+        peer_port: flowdrop.core.PEER_PORT,
+        discovery_enabled: true,
+        auto_accept: false,
+        max_file_bytes: flowdrop.core.MAX_FILE_BYTES,
+        chunk_bytes: flowdrop.core.DEFAULT_CHUNK_BYTES,
+        parallel_streams: 4,
+        theme: "dark",
+        animations: true,
+        global_shortcut: "Ctrl+Alt+Space",
+    }
+}
+
+/// Checks every field. Fails with the first invalid field name.
+pub fn Config.validate(c: Config) -> () fails { ConfigError } {
+    if c.device_name.len() == 0 || c.device_name.len() > 64 {
+        fail ConfigError.Invalid { field: "device_name" }
+    }
+    if c.download_dir.len() == 0 {
+        fail ConfigError.Invalid { field: "download_dir" }
+    }
+    if c.peer_port == 0 {
+        fail ConfigError.Invalid { field: "peer_port" }
+    }
+    if c.max_file_bytes == 0 || c.max_file_bytes > flowdrop.core.MAX_FILE_BYTES {
+        fail ConfigError.Invalid { field: "max_file_bytes" }
+    }
+    if c.chunk_bytes < flowdrop.core.MIN_CHUNK_BYTES || c.chunk_bytes > flowdrop.core.MAX_CHUNK_BYTES {
+        fail ConfigError.Invalid { field: "chunk_bytes" }
+    }
+    if c.parallel_streams == 0 || c.parallel_streams > 16 {
+        fail ConfigError.Invalid { field: "parallel_streams" }
+    }
+    if c.theme != "dark" && c.theme != "light" && c.theme != "system" {
+        fail ConfigError.Invalid { field: "theme" }
+    }
+    if c.global_shortcut.len() == 0 || c.global_shortcut.len() > 64 {
+        fail ConfigError.Invalid { field: "global_shortcut" }
+    }
+}
+
+/// Parses and validates JSON text. Unknown or missing fields are malformed.
+pub fn Config.parse(text: str) -> Config fails { ConfigError } {
+    let c: Config = try {
+        std.json.decode<Config>(text)?
+    } catch {
+        std.json.Bad { .. } => fail ConfigError.Malformed,
+    }
+    Config.validate(c)?
+    c
+}
+
+/// Canonical JSON text for `c`.
+pub fn Config.encode(c: Config) -> str {
+    std.json.encode(c)
+}

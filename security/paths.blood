@@ -1,0 +1,52 @@
+/// Remote relative paths: how a peer names a file inside a folder it sends. Never trusted.
+namespace flowdrop.security
+
+/// Why a remote path was refused.
+@derive(Copy, std.Show, std.Eq)
+pub enum PathError {
+    Empty,
+    TooLong,
+    TooDeep,
+    Absolute,
+    EmptySegment,
+    BadSegment { reason: NameError },
+}
+
+/// Fails when `path` is not a safe relative path: `a/b/c.txt`, at most 32 segments, at most
+/// 1024 bytes, no leading separator, no empty segment, and every segment a safe file name.
+/// `..` is refused as a name, so no segment can climb out of the destination folder.
+pub fn check_remote_path(path: str) -> () fails { PathError } {
+    let n: u64 = path.len()
+    if n == 0 {
+        fail PathError.Empty
+    }
+    if n > flowdrop.core.MAX_REMOTE_PATH_BYTES {
+        fail PathError.TooLong
+    }
+    if path.byte(0) == 47 || path.byte(0) == 92 {
+        fail PathError.Absolute
+    }
+    let segs: Vec<str> = path.split("/")
+    if segs.len() > flowdrop.core.MAX_PATH_DEPTH {
+        fail PathError.TooDeep
+    }
+    let i: u64 = 0
+    while i < segs.len() {
+        let seg: str = segs[i]
+        if seg.len() == 0 {
+            fail PathError.EmptySegment
+        }
+        try {
+            check_name(seg)?
+        } catch {
+            e => fail PathError.BadSegment { reason: e },
+        }
+        i = i + 1
+    }
+}
+
+/// `root/rel` after checking `rel`. `root` is a local folder chosen by the user, not from a peer.
+pub fn join_under(root: str, rel: str) -> str fails { PathError } {
+    check_remote_path(rel)?
+    "${root}/${rel}"
+}

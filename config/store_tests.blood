@@ -1,0 +1,32 @@
+namespace flowdrop.config
+
+test "config store: save then load round trips on disk" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("flowdrop-config")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path: str = std.r#test.TempDir.join(dir, "config.json")?
+        let c: Config = Config.defaults("laptop", "/tmp/downloads")
+        c.parallel_streams = 6
+        Config.save(c, path)?
+        let back: Config = Config.load(path)?
+        assert back == c
+        assert back.parallel_streams == 6
+    }
+}
+
+test "config store: a missing file is an io error" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("flowdrop-config-missing")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path: str = std.r#test.TempDir.join(dir, "absent.json")?
+        let failed: bool = try {
+            let _ = Config.load(path)?
+            false
+        } catch {
+            std.sys.IoError { .. } => true,
+            ConfigError.Malformed => false,
+            ConfigError.Invalid { .. } => false,
+        }
+        assert failed
+    }
+}

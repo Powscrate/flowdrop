@@ -1,0 +1,19 @@
+namespace flowdrop.logging
+
+test "log: filter keeps levels at or above the minimum" {
+    assert !enabled(Level.Warn, Level.Info)
+    assert enabled(Level.Warn, Level.Warn)
+    assert enabled(Level.Debug, Level.Error)
+}
+
+test "log: line format" {
+    assert format_line(Level.Info, "transfer", "3 files queued") == "[INFO] transfer: 3 files queued"
+    assert format_line(Level.Error, "net", "closed") == "[ERROR] net: closed"
+}
+
+test "log: level names parse" {
+    assert Level.from_name("debug") == .Some(Level.Debug)
+    assert Level.from_name("error") == .Some(Level.Error)
+    assert Level.from_name("INFO") == .None
+    assert Level.from_name("") == .None
+}

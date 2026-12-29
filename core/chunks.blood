@@ -1,0 +1,32 @@
+/// Chunk planning for SmartFlow: splits a file of known size into fixed-size ranges.
+namespace flowdrop.core
+
+/// One byte range of a file. `index` is zero-based.
+@derive(Copy, std.Show, std.Eq)
+pub struct Chunk {
+    index: u64,
+    offset: u64,
+    len: u64,
+}
+
+/// Number of chunks for `size` bytes. Zero bytes gives zero chunks; a zero chunk size gives zero.
+pub fn chunk_count(size: u64, chunk: u64) -> u64 {
+    if chunk == 0 || size == 0 {
+        return 0
+    }
+    (size + chunk - 1) / chunk
+}
+
+/// Chunk `index` of a `size`-byte file, or `None` when the arguments are out of range.
+pub fn chunk_at(size: u64, chunk: u64, index: u64) -> Option<Chunk> {
+    if size > MAX_FILE_BYTES || chunk == 0 || chunk > MAX_CHUNK_BYTES {
+        return .None
+    }
+    if index >= chunk_count(size, chunk) {
+        return .None
+    }
+    let offset: u64 = index * chunk
+    let left: u64 = size - offset
+    let len: u64 = if left < chunk { left } else { chunk }
+    .Some(Chunk { index: index, offset: offset, len: len })
+}

@@ -15,9 +15,14 @@ Format inspiré de Keep a Changelog ; versions SemVer.
 - `config` : valeurs par défaut sûres, validation champ par champ, JSON, lecture et écriture
   sur disque (`config`, `store`).
 - `logging` : niveaux, filtre, format de ligne (`log`). Pas de secrets dans les messages.
+- `security.digest` : SHA-256 via OpenSSL `libcrypto` (EVP, FFI), Linux. Hachage incrémental
+  (`Sha256Stream`), hachage de fichier en flux (`sha256_file`). Vérifié par vecteurs NIST, un
+  fichier de 3 Mio et `sha256sum`.
+- Licence MIT (`LICENSE`).
 - `scripts/check.sh` : porte de qualité (`blood check`, `blood test`, `blood lint`).
 
 ### Non fait
 
 - Découverte, réseau, transfert, chiffrement, interface : Phases 3 à 5.
-- Hachage SHA-256 de vérification d'intégrité : en attente d'un choix de backend (voir docs/SECURITY.md).
+- Vérification d'intégrité par morceau côté transfert : Phase 3.
+- Windows et macOS : pas de lien configuré, non testés.

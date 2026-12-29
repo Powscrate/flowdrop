@@ -43,8 +43,8 @@ Il sera mis à jour quand le code existera. Les constantes citées sont dans `fl
 ## Reprise
 
 - Un transfert est découpé en morceaux de taille fixe (`core.chunks`).
-- Chaque morceau reçu est vérifié avant d'être compté comme reçu. Le mécanisme de vérification
-  dépend de la décision SHA-256.
+- Chaque morceau reçu est vérifié avant d'être compté comme reçu, avec SHA-256 (`security.digest`).
+  Le hachage existe ; l'intégration au protocole reste à faire.
 - Le fichier partiel est écrit dans un fichier temporaire isolé, renommé seulement quand il est
   complet et vérifié.
 

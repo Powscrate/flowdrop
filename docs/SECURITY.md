@@ -24,7 +24,7 @@ aucun comportement réseau n'est sûr à ce stade.
 | Exécution du fichier reçu | Un script est lancé à la réception | Aucune ouverture automatique, jamais | règle de conception |
 | Dépassement mémoire | Un pair envoie une trame de 4 Go | Limites `MAX_JSON_BODY` (8 Mio) et `MAX_CHUNK_BYTES` (16 Mio) | constantes définies, non appliquées au réseau |
 | Fuite de secrets dans les journaux | Code d'appairage écrit dans un log | Convention : pas de secret dans `msg` (`logging.log`) | convention, pas de filtre automatique |
-| Intégrité des données | Morceau corrompu ou modifié | SHA-256 par fichier et par morceau | **bloqué** (voir ci-dessous) |
+| Intégrité des données | Morceau corrompu ou modifié | SHA-256 via OpenSSL (`security.digest`), Linux | fait pour le hachage ; vérification par morceau à faire (Phase 3) |
 
 ## Règles de conception
 
@@ -39,18 +39,23 @@ aucun comportement réseau n'est sûr à ce stade.
 6. Le moteur réseau n'expose qu'un port de pair (53317) et un port UI en boucle locale (53380,
    127.0.0.1 uniquement).
 
-## Hachage SHA-256 : décision en attente
+## Hachage SHA-256 : décision
 
-La vérification d'intégrité demande SHA-256. Le seul SHA-256 disponible dans la stdlib Blood
-(`std.crypto.sha256`) est marqué « EARLY PRE-ALPHA et UNAUDITED ». Il est donc exclu du chemin de
-sécurité. Options à valider avec le propriétaire du projet :
-- A. Lier une bibliothèque C éprouvée (OpenSSL `libcrypto`, via FFI), au prix d'une dépendance native
-  et d'une liaison par plateforme.
-- B. Attendre un SHA-256 audité dans la stdlib Blood.
-- C. Utiliser `std.crypto.sha256` pour la seule détection accidentelle de corruption, sans valeur de
-  sécurité, et le documenter ainsi.
+Décision (validée par délégation du propriétaire du projet) : **SHA-256 via OpenSSL `libcrypto`
+(API EVP), lié par FFI**, sur Linux seulement pour l'instant.
 
-Tant que ce point n'est pas tranché, la vérification d'intégrité n'est pas implémentée.
+- `std.crypto.sha256` de Blood est exclu : il est marqué « EARLY PRE-ALPHA et UNAUDITED ».
+- Pas d'implémentation maison.
+- Module : `security.digest` (`Sha256Stream`, `sha256`, `sha256_file`). Il lit les fichiers en
+  flux par morceaux, sans les charger entièrement.
+- Vérification : vecteurs NIST (vide, « abc », 448 bits, un million de `a`), découpage en
+  plusieurs `update`, fichier de 3 145 745 octets lu en morceaux de 64 KiB et de 1 000 octets,
+  comparé à `sha256sum` et à Python `hashlib`. Tous ces tests passent en natif.
+- Version testée : OpenSSL 3.0.20 (Debian 12). Une modification du test sur un seul caractère fait
+  échouer le test, ce qui prouve qu'il compare réellement.
+- Dépendance native : `libcrypto` au moment du lien. Il faut le paquet de développement
+  (`libssl-dev`), qui fournit le lien `libcrypto.so`. Windows et macOS ne sont pas configurés : le
+  lien échouera sur ces systèmes tant qu'ils ne seront pas ajoutés et testés.
 
 ## Hors périmètre
 

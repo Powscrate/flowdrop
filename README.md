@@ -5,8 +5,9 @@
 FlowDrop est une application de transfert de fichiers pour le réseau local (LAN). Elle fonctionne
 sans compte, sans publicité, sans serveur cloud, et sans accès Internet.
 
-**Statut : Phase 2 (Foundation), en cours.** Le code en place est un socle pur (règles, limites,
-configuration, journalisation). Il n'y a encore ni découverte, ni réseau, ni transfert, ni interface.
+**Statut : Phase 2 (Foundation), en cours.** Le code en place est un socle (règles, limites,
+configuration, journalisation, hachage SHA-256 via OpenSSL). Il n'y a encore ni découverte, ni réseau,
+ni transfert, ni interface.
 Rien ici n'est livrable à un utilisateur final.
 
 ## Langage et outils
@@ -19,7 +20,10 @@ Rien ici n'est livrable à un utilisateur final.
   une chaîne officielle. Une version publiable exigera un vrai Clang 16+ (voir
   docs/GUIDE_INSTALLATION.md, à écrire).
 
-Dépendances natives : aucune pour l'instant. Le lien C (FFI) n'est pas utilisé.
+Dépendances natives :
+- OpenSSL `libcrypto` 3, Linux, via FFI pour le hachage SHA-256. Installer `libssl-dev` (Debian/Ubuntu).
+  Sans ce paquet, le lien échoue (« unable to find dynamic system library crypto »).
+  Si seul `libcrypto.so.3` est installé (pas de `-dev`), créer le lien `libcrypto.so` vers lui.
 
 ## Documentation
 
@@ -30,7 +34,9 @@ Dépendances natives : aucune pour l'instant. Le lien C (FFI) n'est pas utilisé
 | [docs/NETWORK_PROTOCOL.md](docs/NETWORK_PROTOCOL.md) | Protocole LAN | conception, non implémentée |
 | [CHANGELOG.md](CHANGELOG.md) | Historique | à jour |
 
-Documents encore à écrire (Phases 5 et 6) : GUIDE_INSTALLATION, CONTRIBUTING, LICENSE.
+Licence : MIT, voir [LICENSE](LICENSE).
+
+Documents encore à écrire (Phases 5 et 6) : GUIDE_INSTALLATION, CONTRIBUTING.
 
 ## Vérifier le code
 

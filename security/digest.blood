@@ -1,0 +1,113 @@
+/// SHA-256 integrity hashing through OpenSSL `libcrypto` (EVP API), linked by FFI.
+/// Blood's `std.crypto` and `pkg/tls` are unaudited and are not used here (docs/SECURITY.md).
+///
+/// Linux only for now: `package.blood` links `libcrypto` on Linux and nothing else. Building on
+/// other systems fails at link time until those platforms get a `Link` and are tested.
+namespace flowdrop.security
+
+/// The OpenSSL EVP calls this module uses. Provided at the root of a program or test:
+/// `provide { flowdrop.security.Sha256Sys } { ... }`.
+pub extern service Sha256Sys {
+    fn EVP_MD_CTX_new() -> u64 = "EVP_MD_CTX_new"
+    fn EVP_MD_CTX_free(ctx: u64) = "EVP_MD_CTX_free"
+    fn EVP_sha256() -> u64 = "EVP_sha256"
+    fn EVP_DigestInit_ex(ctx: u64, md: u64, engine: u64) -> i32 = "EVP_DigestInit_ex"
+    fn EVP_DigestUpdate(ctx: u64, @ptr data: [u8], n: u64) -> i32 = "EVP_DigestUpdate"
+    fn EVP_DigestFinal_ex(ctx: u64, @ptr mut out: [u8], mut len: u32) -> i32 = "EVP_DigestFinal_ex"
+}
+
+/// Why a digest call failed. A failed stream must not be used for a hash.
+@derive(Copy, std.Show, std.Eq)
+pub enum DigestError {
+    Alloc,
+    Init,
+    Update,
+    Final,
+    AlreadyFinished,
+}
+
+/// An incremental SHA-256 computation. Create with `new`, feed with `update`, and end with
+/// `finish`. Use `defer Sha256Stream.free_quiet(mut s)` so the C context is released on every path.
+pub struct Sha256Stream {
+    priv ctx: u64,
+}
+
+/// Starts a new SHA-256 computation.
+pub fn Sha256Stream.new() -> Sha256Stream needs { Sha256Sys } fails { DigestError } {
+    let ctx: u64 = Sha256Sys.EVP_MD_CTX_new()
+    if ctx == 0 {
+        fail DigestError.Alloc
+    }
+    if Sha256Sys.EVP_DigestInit_ex(ctx, Sha256Sys.EVP_sha256(), 0) != 1 {
+        Sha256Sys.EVP_MD_CTX_free(ctx)
+        fail DigestError.Init
+    }
+    Sha256Stream { ctx: ctx }
+}
+
+/// Adds `data` to the computation. Empty input is allowed and changes nothing.
+pub fn Sha256Stream.update(mut s: Sha256Stream, data: [u8]) -> () needs { Sha256Sys } fails { DigestError } {
+    if s.ctx == 0 {
+        fail DigestError.AlreadyFinished
+    }
+    if data.len() == 0 {
+        return
+    }
+    if Sha256Sys.EVP_DigestUpdate(s.ctx, data, data.len()) != 1 {
+        fail DigestError.Update
+    }
+}
+
+/// Ends the computation and returns the 32-byte digest. The stream cannot be used afterwards.
+pub fn Sha256Stream.finish(mut s: Sha256Stream) -> [u8; 32] needs { Sha256Sys } fails { DigestError } {
+    if s.ctx == 0 {
+        fail DigestError.AlreadyFinished
+    }
+    let out: [u8; 32] = [0u8; 32]
+    let len: u32 = 0
+    let rc: i32 = Sha256Sys.EVP_DigestFinal_ex(s.ctx, mut out, mut len)
+    Sha256Sys.EVP_MD_CTX_free(s.ctx)
+    s.ctx = 0
+    if rc != 1 || len != 32 {
+        fail DigestError.Final
+    }
+    out
+}
+
+/// Releases the C context of a stream that was not finished. Safe to call after `finish`.
+pub fn Sha256Stream.free_quiet(mut s: Sha256Stream) -> () needs { Sha256Sys } {
+    if s.ctx != 0 {
+        Sha256Sys.EVP_MD_CTX_free(s.ctx)
+        s.ctx = 0
+    }
+}
+
+/// SHA-256 of `data` in one call.
+pub fn sha256(data: [u8]) -> [u8; 32] needs { Sha256Sys } fails { DigestError } {
+    let s: Sha256Stream = Sha256Stream.new()?
+    defer Sha256Stream.free_quiet(mut s)
+    Sha256Stream.update(mut s, data)?
+    Sha256Stream.finish(mut s)?
+}
+
+/// SHA-256 of the file at `path`, read in `chunk`-byte pieces so the file is never held in memory
+/// whole. `chunk` must be at least 1 and at most `flowdrop.core.MAX_CHUNK_BYTES`.
+pub fn sha256_file(path: str, chunk: u64) -> [u8; 32] needs { Sha256Sys, std.sys.Fs } fails { DigestError, std.sys.IoError } {
+    if chunk == 0 || chunk > flowdrop.core.MAX_CHUNK_BYTES {
+        fail std.sys.IoError { path: path.clone(), kind: std.sys.IoKind.Invalid }
+    }
+    let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let s: Sha256Stream = Sha256Stream.new()?
+    defer Sha256Stream.free_quiet(mut s)
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(chunk)
+    loop {
+        buf.clear()
+        let n: u64 = std.sys.Fs.read_some(fd, mut buf)?
+        if n == 0 {
+            break
+        }
+        Sha256Stream.update(mut s, buf.view_of())?
+    }
+    Sha256Stream.finish(mut s)?
+}

@@ -8,7 +8,7 @@ dossier correspond à un espace de noms (`flowdrop.<dossier>`).
 | Module | Espace de noms | Fichiers | État |
 |---|---|---|---|
 | Core Engine | `flowdrop.core` | `limits`, `size`, `progress`, `chunks` | fait, testé |
-| Security Layer | `flowdrop.security` | `names`, `paths` | fait, testé |
+| Security Layer | `flowdrop.security` | `names`, `paths`, `digest` | fait, testé (Linux) |
 | Configuration | `flowdrop.config` | `config`, `store` | fait, testé |
 | Logging | `flowdrop.logging` | `log` | fait, testé |
 | Network Engine | `flowdrop.net` | — | Phase 3 |
@@ -30,15 +30,20 @@ Les modules « à faire » n'existent pas dans le dépôt. Ils ne sont pas stub�
 
 ## Capacités système
 
-Le moteur n'utilise que `std.sys.Fs`, `std.sys.Env` et `std.sys.Stdio` pour l'instant. La
+Le moteur utilise `std.sys.Fs`, `std.sys.Env` et `std.sys.Stdio`. Le module de hachage utilise de plus
+les appels EVP d'OpenSSL, déclarés dans `extern service flowdrop.security.Sha256Sys`. Ce service est
+fourni à la racine du programme ou du test (`provide { flowdrop.security.Sha256Sys } { ... }`). La
 configuration (`config.store`) a besoin de `std.sys.Fs`.
 
 ## Dépendances natives
 
-Aucune pour la Phase 2. Pour la Phase 3 (réseau et TLS), le choix est en cours. Options étudiées :
-- `pkg/tls` et `std.crypto` de Blood : **non audités**, exclus pour la sécurité.
-- Bibliothèque C éprouvée via FFI (OpenSSL 3) : possible, mais exige des en-têtes et une liaison
-  par plateforme. Non encore réalisé.
+| Dépendance | Usage | Plateformes | État |
+|---|---|---|---|
+| OpenSSL `libcrypto` 3 (FFI, `package.blood` → `ffi`) | SHA-256 (`security.digest`) | Linux | fait, testé avec OpenSSL 3.0.20 |
+| OpenSSL `libssl` (TLS) | transport chiffré (Phase 3) | — | à faire |
+
+Le paquet de développement (`libssl-dev` sur Debian/Ubuntu) doit être installé pour lier.
+`pkg/tls` et `std.crypto` de Blood restent exclus pour la sécurité (non audités).
 
 ## Vérification
 

@@ -1,4 +1,17 @@
 Package {
     name: "flowdrop"
     version: "0.1.0"
+    ffi: Ffi {
+        symbols: [
+            "EVP_MD_CTX_new",
+            "EVP_MD_CTX_free",
+            "EVP_sha256",
+            "EVP_DigestInit_ex",
+            "EVP_DigestUpdate",
+            "EVP_DigestFinal_ex",
+        ]
+        linux: Link {
+            libs: ["crypto"]
+        }
+    }
 }

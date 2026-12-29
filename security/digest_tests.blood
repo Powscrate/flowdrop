@@ -1,0 +1,136 @@
+namespace flowdrop.security
+
+/// Lower-case hex of a digest, to compare against published vectors.
+priv fn hex(d: [u8; 32]) -> str fails { std.Malformed } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let digits: str = "0123456789abcdef"
+    let i: u64 = 0
+    while i < 32 {
+        let b: u8 = d[i]
+        out.push_byte(digits.byte((b / 16).to_u64()))
+        out.push_byte(digits.byte((b % 16).to_u64()))
+        i = i + 1
+    }
+    out.to_str()?
+}
+
+/// `n` bytes of the pattern `(i * 7) % 251`, the same bytes the file test writes.
+priv fn pattern(n: u64) -> std.Vec<u8> {
+    let v: std.Vec<u8> = std.Vec.new()
+    let i: u64 = 0
+    while i < n {
+        v.push(((i * 7) % 251).to_u8())
+        i = i + 1
+    }
+    v
+}
+
+/// Whether a second `finish` on the same stream is refused.
+priv fn finish_twice_refused() -> bool needs { Sha256Sys } fails { DigestError } {
+    let s: Sha256Stream = Sha256Stream.new()?
+    defer Sha256Stream.free_quiet(mut s)
+    let _ = Sha256Stream.finish(mut s)?
+    try {
+        let _ = Sha256Stream.finish(mut s)?
+        false
+    } catch {
+        DigestError.AlreadyFinished => true,
+        DigestError.Alloc | DigestError.Init | DigestError.Update | DigestError.Final => false,
+    }
+}
+
+test "digest: empty input matches the NIST vector" {
+    provide { Sha256Sys } {
+        assert hex(sha256(b"")?)? == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+}
+
+test "digest: abc matches the NIST vector" {
+    provide { Sha256Sys } {
+        assert hex(sha256(b"abc")?)? == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    }
+}
+
+test "digest: 448-bit message matches the NIST vector" {
+    provide { Sha256Sys } {
+        let msg: [u8] = b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
+        assert hex(sha256(msg)?)? == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+    }
+}
+
+test "digest: split updates equal the one-shot digest" {
+    provide { Sha256Sys } {
+        let s: Sha256Stream = Sha256Stream.new()?
+        defer Sha256Stream.free_quiet(mut s)
+        Sha256Stream.update(mut s, b"abcdbcdecdefdef")?
+        Sha256Stream.update(mut s, b"")?
+        Sha256Stream.update(mut s, b"gefghfghighijhijkijkljklmklmnlmnomnopnopq")?
+        assert hex(Sha256Stream.finish(mut s)?)? == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+    }
+}
+
+test "digest: finishing twice is refused" {
+    provide { Sha256Sys } {
+        assert finish_twice_refused()?
+    }
+}
+
+test "digest: a million a's matches the NIST vector" {
+    provide { Sha256Sys } {
+        let s: Sha256Stream = Sha256Stream.new()?
+        defer Sha256Stream.free_quiet(mut s)
+        let block: std.bytes.Bytes = std.bytes.Bytes.new()
+        let i: u64 = 0
+        while i < 1000 {
+            block.push_byte(97)
+            i = i + 1
+        }
+        let k: u64 = 0
+        while k < 1000 {
+            Sha256Stream.update(mut s, block.view_of())?
+            k = k + 1
+        }
+        assert hex(Sha256Stream.finish(mut s)?)? == "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
+    }
+}
+
+test "digest file: 3 MiB streamed in 64 KiB pieces matches sha256sum" {
+    provide { Sha256Sys, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("flowdrop-digest")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path: str = std.r#test.TempDir.join(dir, "pattern.bin")?
+        std.sys.Fs.write(path, pattern(3145745))?
+        assert hex(sha256_file(path, 65536)?)? == "9e4bfb50c618e8bde50fc019b449385ee970923d02b68c5a6c0a32344e6e34e6"
+    }
+}
+
+test "digest file: a small chunk size gives the same digest" {
+    provide { Sha256Sys, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("flowdrop-digest-small")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path: str = std.r#test.TempDir.join(dir, "pattern.bin")?
+        std.sys.Fs.write(path, pattern(3145745))?
+        assert hex(sha256_file(path, 1000)?)? == "9e4bfb50c618e8bde50fc019b449385ee970923d02b68c5a6c0a32344e6e34e6"
+    }
+}
+
+test "digest file: a zero chunk size is refused" {
+    provide { Sha256Sys, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("flowdrop-digest-zero")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path: str = std.r#test.TempDir.join(dir, "x.bin")?
+        std.sys.Fs.write(path, pattern(10))?
+        let refused: bool = try {
+            let _ = sha256_file(path, 0)?
+            false
+        } catch {
+            std.sys.IoError { .. } => true,
+            DigestError.Alloc => false,
+            DigestError.Init => false,
+            DigestError.Update => false,
+            DigestError.Final => false,
+            DigestError.AlreadyFinished => false,
+        }
+        assert refused
+    }
+}
